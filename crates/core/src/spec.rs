@@ -11,10 +11,14 @@ pub fn runtime_spec(vm: &VmConfig, render_node: &str) -> Value {
         .map(|i| json!({"path": format!("/media/{i}"), "boot": i == 0}))
         .collect();
     let graphics = match vm.graphics {
-        GraphicsMode::Neptune => {
-            json!({"mode": "neptune", "hostmem_mib": 4096, "render_node": render_node})
-        }
-        GraphicsMode::Basic => json!({"mode": "basic"}),
+        GraphicsMode::Neptune => json!({
+            "mode": "neptune", "hostmem_mib": 4096, "render_node": render_node,
+            "width": vm.width, "height": vm.height, "refresh_hz": vm.refresh_hz,
+        }),
+        GraphicsMode::Basic => json!({
+            "mode": "basic",
+            "width": vm.width, "height": vm.height, "refresh_hz": vm.refresh_hz,
+        }),
     };
     json!({
         "schema": 1,
@@ -28,7 +32,7 @@ pub fn runtime_spec(vm: &VmConfig, render_node: &str) -> Value {
         "cdroms": cdroms,
         "graphics": graphics,
         "network": {"mode": "user", "model": "e1000e"},
-        "display": {"spice": true},
+        "display": {"type": "dbus"},
         "extra_args": [],
     })
 }
@@ -60,14 +64,18 @@ mod tests {
                 "cpus": 8, "memory_mib": 8192, "firmware": {"secure_boot": true}, "tpm": true,
                 "disks": [{"path": "/vm/disks/os.qcow2", "bus": "nvme"}],
                 "cdroms": [{"path": "/media/0", "boot": true}, {"path": "/media/1", "boot": false}],
-                "graphics": {"mode": "neptune", "hostmem_mib": 4096, "render_node": "/dev/dri/renderD128"},
-                "network": {"mode": "user", "model": "e1000e"}, "display": {"spice": true}, "extra_args": []
+                "graphics": {"mode": "neptune", "hostmem_mib": 4096, "render_node": "/dev/dri/renderD128", "width": 1920, "height": 1080, "refresh_hz": 60},
+                "network": {"mode": "user", "model": "e1000e"}, "display": {"type": "dbus"}, "extra_args": []
             })
         );
 
         let mut basic = vm();
         basic.graphics = GraphicsMode::Basic;
         let spec = runtime_spec(&basic, "/dev/dri/renderD128");
-        assert_eq!(spec["graphics"], json!({"mode": "basic"}));
+        assert_eq!(
+            spec["graphics"],
+            json!({"mode": "basic", "width": 1920, "height": 1080, "refresh_hz": 60})
+        );
+        assert_eq!(spec["display"], json!({"type": "dbus"}));
     }
 }

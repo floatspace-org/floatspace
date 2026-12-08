@@ -36,6 +36,12 @@ pub struct VmConfig {
     pub tpm: bool,
     /// Runtime image digest pin; `None` means the settings default.
     pub runtime: Option<String>,
+    #[serde(default = "default_width")]
+    pub width: u32,
+    #[serde(default = "default_height")]
+    pub height: u32,
+    #[serde(default = "default_refresh_hz")]
+    pub refresh_hz: u32,
     pub isos: Vec<PathBuf>,
     pub favorite: bool,
     pub created: u64,
@@ -56,6 +62,9 @@ impl VmConfig {
             secure_boot: true,
             tpm: true,
             runtime: settings.default_runtime,
+            width: default_width(),
+            height: default_height(),
+            refresh_hz: default_refresh_hz(),
             isos: Vec::new(),
             favorite: false,
             created: now(),
@@ -110,6 +119,15 @@ impl VmConfig {
     }
 }
 
+fn default_width() -> u32 {
+    1920
+}
+fn default_height() -> u32 {
+    1080
+}
+fn default_refresh_hz() -> u32 {
+    60
+}
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -137,6 +155,16 @@ mod tests {
         assert!(!paths.vm_dir(a.uuid).exists());
         assert_eq!(VmConfig::list(&paths).len(), 1);
         assert_eq!(fs::read_dir(paths.trash_dir()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn defaults_without_resolution_fields() {
+        let uuid = Uuid::new_v4();
+        let json = format!(
+            r#"{{"schema":1,"uuid":"{uuid}","name":"a","os":"win11","cpus":1,"memory_mib":1024,"disk_gib":1,"graphics":"basic","secure_boot":false,"tpm":false,"runtime":null,"isos":[],"favorite":false,"created":0}}"#
+        );
+        let vm: VmConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!((vm.width, vm.height, vm.refresh_hz), (1920, 1080, 60));
     }
 
     #[test]

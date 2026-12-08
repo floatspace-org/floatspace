@@ -4,6 +4,7 @@ pub mod paths;
 pub mod podman;
 pub mod project;
 pub mod qmp;
+pub mod session;
 pub mod settings;
 pub mod spec;
 pub mod vm;

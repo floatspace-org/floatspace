@@ -92,10 +92,11 @@ mod tests {
                 "{\"return\":{\"status\":\"running\",\"running\":true}}\n",
             );
             stream.write_all(replies.as_bytes()).unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
+            let mut lines = BufReader::new(stream).lines();
+            let line = lines.next().unwrap().unwrap();
             assert!(line.contains("qmp_capabilities"), "{line}");
+            // Keep the socket open until the client's second request arrives.
+            assert!(lines.next().unwrap().unwrap().contains("query-status"));
         });
         let mut qmp = Qmp::connect(&path).unwrap();
         assert_eq!(qmp.status().unwrap(), "running");
