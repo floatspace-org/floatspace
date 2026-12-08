@@ -1,5 +1,7 @@
+use crate::diagnostics::{err_dialog, fix_dialog};
 use adw::prelude::*;
 use std::{cell::Cell, rc::Rc};
+use winfloat_core::host;
 use winfloat_core::paths::Paths;
 use winfloat_core::session::{self, VmState, LOCAL_IMAGE};
 use winfloat_core::vm::{GraphicsMode, VmConfig};
@@ -56,14 +58,52 @@ fn run_op<F>(page: &adw::NavigationPage, ctx: &Ctx, is_start: bool, f: F) where 
         let res = gtk::gio::spawn_blocking(move || f(paths, vm)).await;
         let res = res.map_err(|e| anyhow::anyhow!("{e:?}")).and_then(|r| r);
         if let Err(err) = res {
-            let d = adw::AlertDialog::new(Some("Error"), Some(&format!("{err:#}")));
-            d.add_response("ok", "OK");
-            d.present(Some(&page.clone().upcast::<gtk::Widget>()));
+            err_dialog(&page, &err);
         }
         ctx.busy.set(false);
         refresh(&ctx);
     });
 }
+fn start_clicked(page: &adw::NavigationPage, ctx: &Ctx) {
+    let start = |p: &adw::NavigationPage, c: &Ctx| {
+        run_op(p, c, true, |p, v| session::start(&p, &v, LOCAL_IMAGE))
+    };
+    if ctx.vm.graphics != GraphicsMode::Neptune {
+        return start(page, ctx);
+    }
+    ctx.busy.set(true);
+    ctx.apply(VmState::Starting, true);
+    let (page, ctx) = (page.clone(), ctx.clone());
+    gtk::glib::spawn_future_local(async move {
+        let res = gtk::gio::spawn_blocking(|| host::udmabuf_usable(LOCAL_IMAGE)).await;
+        if !matches!(res, Ok(Some(false))) {
+            return start(&page, &ctx);
+        }
+        ctx.busy.set(false);
+        ctx.apply(VmState::Stopped, false);
+        let body = "SELinux blocks containers from /dev/udmabuf, so this Neptune VM will show a black screen.";
+        let d = adw::AlertDialog::new(Some("Accelerated graphics will not work"), Some(body));
+        d.add_response("cancel", "Cancel");
+        d.add_response("basic", "Start Anyway");
+        d.add_response("fix", "Fix…");
+        d.set_response_appearance("fix", adw::ResponseAppearance::Suggested);
+        d.set_default_response(Some("fix"));
+        d.present(Some(&page));
+        d.connect_response(None, move |_, id| {
+            if id == "basic" {
+                start(&page, &ctx);
+            } else if id == "fix" {
+                let (p, c) = (page.clone(), ctx.clone());
+                fix_dialog(&page, move |ok| {
+                    if ok {
+                        start(&p, &c);
+                    }
+                });
+            }
+        });
+    });
+}
+
 fn force_off(page: &adw::NavigationPage, ctx: &Ctx) {
     let d = adw::AlertDialog::new(None, None);
     d.set_heading(Some("Force off this VM?"));
@@ -134,8 +174,7 @@ pub fn build(paths: &Paths, vm: &VmConfig) -> adw::NavigationPage {
     #[rustfmt::skip]
     let ctx = Ctx { state_row, buttons, banner, spinner, busy: Rc::new(Cell::new(false)), paths: paths.clone(), vm: vm.clone() };
     let (c, p) = (ctx.clone(), page.clone());
-    ctx.buttons[0]
-        .connect_clicked(move |_| run_op(&p, &c, true, |p, v| session::start(&p, &v, LOCAL_IMAGE)));
+    ctx.buttons[0].connect_clicked(move |_| start_clicked(&p, &c));
     let (c, p) = (ctx.clone(), page.clone());
     ctx.buttons[1]
         .connect_clicked(move |_| run_op(&p, &c, false, |p, v| session::shutdown(&p, &v)));

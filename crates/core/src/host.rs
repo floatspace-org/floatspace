@@ -1,8 +1,15 @@
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::path::Path;
+use std::process::Command;
 
+use anyhow::{bail, Result};
 use serde::Serialize;
+
+pub const UDMABUF_CIL: &str = "\
+; Allow containers given --device /dev/udmabuf to use DMA buffers.
+(allow container_t dma_device_t (chr_file (getattr open read write ioctl map)))
+";
 
 #[derive(Debug, Serialize)]
 pub struct Check {
@@ -102,6 +109,32 @@ pub fn report() -> HostReport {
         selinux: selinux(),
         session: env::var("XDG_SESSION_TYPE").ok().filter(|s| !s.is_empty()),
     }
+}
+
+/// `Some(false)` only when the probe container really ran and could not open the device;
+/// `None` when the host has no udmabuf or the probe itself failed (e.g. image missing).
+pub fn udmabuf_usable(image: &str) -> Option<bool> {
+    Path::new("/dev/udmabuf").exists().then_some(())?;
+    let py = "import os; print(os.access('/dev/udmabuf', os.R_OK | os.W_OK))";
+    let base = "run --rm --userns=keep-id --group-add keep-groups --device /dev/udmabuf --entrypoint python3";
+    let mut args: Vec<&str> = base.split(' ').collect();
+    args.extend([image, "-c", py]);
+    crate::podman::podman(&args)
+        .ok()
+        .map(|s| s.trim() == "True")
+}
+
+pub fn install_udmabuf_rule() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("winfloat_udmabuf.cil");
+    fs::write(&path, UDMABUF_CIL)?;
+    let mut cmd = Command::new("pkexec");
+    let out = cmd.args(["semodule", "-i"]).arg(&path).output()?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        bail!("semodule failed: {}", err.trim());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

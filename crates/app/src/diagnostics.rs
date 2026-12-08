@@ -1,5 +1,6 @@
 use adw::prelude::*;
-use winfloat_core::host::{self, Check};
+use std::rc::Rc;
+use winfloat_core::{host, host::Check, session};
 
 fn row(title: &str, subtitle: &str) -> adw::ActionRow {
     adw::ActionRow::builder()
@@ -18,6 +19,62 @@ fn check_row(title: &str, check: &Check) -> adw::ActionRow {
     row
 }
 
+pub(crate) fn err_dialog(parent: &impl IsA<gtk::Widget>, err: &anyhow::Error) {
+    let d = adw::AlertDialog::new(Some("Error"), Some(&format!("{err:#}")));
+    d.add_response("ok", "OK");
+    d.present(Some(parent));
+}
+
+pub fn fix_dialog(parent: &impl IsA<gtk::Widget>, on_done: impl Fn(bool) + 'static) {
+    let body = "SELinux blocks containers from /dev/udmabuf. Installs a one-line SELinux module \"winfloat_udmabuf\" for the whole system (only containers explicitly given the device can use it) and asks for your password.\n\nUndo with: sudo semodule -r winfloat_udmabuf";
+    let d = adw::AlertDialog::new(Some("Allow GPU buffer sharing?"), Some(body));
+    d.add_responses(&[("cancel", "Cancel"), ("install", "Install")]);
+    d.set_response_appearance("install", adw::ResponseAppearance::Suggested);
+    d.set_default_response(Some("install"));
+    d.present(Some(parent));
+    let (parent, on_done) = (parent.clone().upcast::<gtk::Widget>(), Rc::new(on_done));
+    d.connect_response(None, move |_, id| {
+        if id == "install" {
+            let (p, cb) = (parent.clone(), on_done.clone());
+            gtk::glib::spawn_future_local(async move {
+                let res = gtk::gio::spawn_blocking(host::install_udmabuf_rule).await;
+                if let Ok(Err(err)) = &res {
+                    err_dialog(&p, err);
+                }
+                cb(matches!(res, Ok(Ok(()))));
+            });
+        }
+    });
+}
+
+fn add_udmabuf_row(gfx: &adw::PreferencesGroup, usable: Option<bool>) {
+    let title = "GPU buffer sharing (udmabuf)";
+    let blk = "Blocked — accelerated VMs will show a black screen";
+    let (msg, ico) = match usable {
+        None => return gfx.add(&row(title, "Not available on this host")),
+        Some(true) => ("Usable by VMs", "emblem-ok-symbolic"),
+        Some(false) => (blk, "dialog-warning-symbolic"),
+    };
+    let r = row(title, msg);
+    r.add_suffix(&gtk::Image::from_icon_name(ico));
+    if usable == Some(false) {
+        let btn = gtk::Button::with_label("Fix…");
+        btn.set_valign(gtk::Align::Center);
+        let (g, r2) = (gfx.clone(), r.clone());
+        btn.connect_clicked(move |b| {
+            let (g, r) = (g.clone(), r2.clone());
+            fix_dialog(b, move |ok| {
+                if ok {
+                    g.remove(&r);
+                    add_udmabuf_row(&g, Some(true));
+                }
+            });
+        });
+        r.add_suffix(&btn);
+    }
+    gfx.add(&r);
+}
+
 pub fn build() -> adw::PreferencesPage {
     let page = adw::PreferencesPage::new();
     let virt = adw::PreferencesGroup::new();
@@ -30,7 +87,8 @@ pub fn build() -> adw::PreferencesPage {
     page.add(&gfx);
     page.add(&sys);
     gtk::glib::spawn_future_local(async move {
-        if let Ok(report) = gtk::gio::spawn_blocking(host::report).await {
+        let task = || (host::report(), host::udmabuf_usable(session::LOCAL_IMAGE));
+        if let Ok((report, udmabuf)) = gtk::gio::spawn_blocking(task).await {
             virt.add(&check_row("KVM", &report.kvm));
             virt.add(&check_row("Podman", &report.podman));
             virt.add(&check_row("Rootless", &report.rootless));
@@ -45,6 +103,7 @@ pub fn build() -> adw::PreferencesPage {
                     ),
                 ));
             }
+            add_udmabuf_row(&gfx, udmabuf);
             sys.add(&row(
                 "SELinux",
                 report.selinux.as_deref().unwrap_or("unknown"),
