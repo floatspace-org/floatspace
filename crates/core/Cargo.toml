@@ -1,0 +1,18 @@
+[package]
+name = "winfloat-core"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "winfloat_core"
+
+[dependencies]
+anyhow = "1"
+directories = "6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+toml = "0.8"
+uuid = { version = "1", features = ["v4", "serde"] }
