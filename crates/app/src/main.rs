@@ -2,6 +2,7 @@ mod diagnostics;
 mod library;
 mod vm_page;
 mod window;
+mod wizard;
 
 use gtk::prelude::*;
 

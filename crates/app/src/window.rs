@@ -10,12 +10,12 @@ pub fn build(app: &adw::Application) {
         "Virtual Machines",
     );
     stack.add_titled(
-        &crate::diagnostics::build(),
+        &with_header(&crate::diagnostics::build()),
         Some("diagnostics"),
         "Diagnostics",
     );
     let content = adw::NavigationPage::builder()
-        .child(&with_header(&stack))
+        .child(&stack)
         .title("Virtual Machines")
         .build();
     let sidebar = gtk::ListBox::new();
