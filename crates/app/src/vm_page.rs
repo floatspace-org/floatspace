@@ -1,10 +1,9 @@
 use crate::diagnostics::{err_dialog, fix_dialog};
 use adw::prelude::*;
-use std::{cell::Cell, rc::Rc};
-use winfloat_core::host;
-use winfloat_core::paths::Paths;
+use std::{cell::Cell, cell::RefCell, rc::Rc};
 use winfloat_core::session::{self, VmState, LOCAL_IMAGE};
 use winfloat_core::vm::{GraphicsMode, VmConfig};
+use winfloat_core::{guest_tools, host, paths::Paths};
 #[rustfmt::skip]
 fn state_label(s: VmState) -> &'static str { ["Stopped", "Starting…", "Running", "Paused", "Shutting down", "Not responding"][s as usize] }
 fn button(label: &str, class: Option<&str>) -> gtk::Button {
@@ -23,7 +22,7 @@ struct Ctx {
     spinner: gtk::Spinner,
     busy: Rc<Cell<bool>>,
     paths: Paths,
-    vm: VmConfig,
+    vm: Rc<RefCell<VmConfig>>,
 }
 impl Ctx {
     fn apply(&self, state: VmState, busy: bool) {
@@ -49,7 +48,7 @@ impl Ctx {
 fn refresh(ctx: &Ctx) {
     let ctx = ctx.clone();
     gtk::glib::spawn_future_local(async move {
-        let (paths, vm) = (ctx.paths.clone(), ctx.vm.clone());
+        let (paths, vm) = (ctx.paths.clone(), ctx.vm.borrow().clone());
         if let Ok(state) = gtk::gio::spawn_blocking(move || session::state(&paths, &vm)).await {
             ctx.apply(state, ctx.busy.get());
         }
@@ -61,7 +60,7 @@ fn run_op<F>(page: &adw::NavigationPage, ctx: &Ctx, is_start: bool, f: F) where 
     is_start.then(|| ctx.apply(VmState::Starting, true));
     let (ctx, page) = (ctx.clone(), page.clone());
     gtk::glib::spawn_future_local(async move {
-        let (paths, vm) = (ctx.paths.clone(), ctx.vm.clone());
+        let (paths, vm) = (ctx.paths.clone(), ctx.vm.borrow().clone());
         let res = gtk::gio::spawn_blocking(move || f(paths, vm)).await;
         let res = res.map_err(|e| anyhow::anyhow!("{e:?}")).and_then(|r| r);
         match res {
@@ -77,7 +76,7 @@ fn start_clicked(page: &adw::NavigationPage, ctx: &Ctx) {
     let start = |p: &adw::NavigationPage, c: &Ctx| {
         run_op(p, c, true, |p, v| session::start(&p, &v, LOCAL_IMAGE))
     };
-    if ctx.vm.graphics != GraphicsMode::Neptune {
+    if ctx.vm.borrow().graphics != GraphicsMode::Neptune {
         return start(page, ctx);
     }
     ctx.busy.set(true);
@@ -113,6 +112,75 @@ fn start_clicked(page: &adw::NavigationPage, ctx: &Ctx) {
     });
 }
 
+fn guest_dialog(parent: &impl IsA<gtk::Widget>, running: bool) {
+    let body = format!(
+        "1. In Windows, open File Explorer → the \"UTM\" CD drive → run the guest tools installer.\n\
+         2. IMPORTANT: tick \"Experimental GPU acceleration\" (it is off by default).\n\
+         3. Finish the installer, then SHUT DOWN Windows (do not restart).\n\
+         4. Start the VM again here.{}",
+        if running { "\n\nShut down and start the VM again to insert the disc." } else { "" }
+    );
+    let d = adw::AlertDialog::new(Some("Install the GPU driver in Windows"), Some(&body));
+    d.set_can_close(false);
+    d.add_response("ok", "I understand (15)");
+    d.set_response_enabled("ok", false);
+    d.present(Some(parent));
+    let (weak, mut left) = (d.downgrade(), 15u32);
+    gtk::glib::timeout_add_seconds_local(1, move || {
+        let Some(d) = weak.upgrade() else {
+            return gtk::glib::ControlFlow::Break;
+        };
+        left -= 1;
+        if left == 0 {
+            d.set_response_label("ok", "I understand");
+            d.set_response_enabled("ok", true);
+            d.set_can_close(true);
+            return gtk::glib::ControlFlow::Break;
+        }
+        d.set_response_label("ok", &format!("I understand ({left})"));
+        gtk::glib::ControlFlow::Continue
+    });
+}
+fn add_guest_group(page: adw::NavigationPage, prefs: &adw::PreferencesPage, ctx: Ctx) {
+    let guest = adw::PreferencesGroup::new();
+    guest.set_title("Guest Drivers");
+    let row = adw::ActionRow::new();
+    row.set_title("Install GPU drivers");
+    row.set_subtitle("Attaches the guest tools disc and shows the steps");
+    let spin = gtk::Spinner::new();
+    let btn = gtk::Button::with_label("Install…");
+    btn.set_valign(gtk::Align::Center);
+    row.add_suffix(&spin);
+    row.add_suffix(&btn);
+    guest.add(&row);
+    prefs.add(&guest);
+    btn.connect_clicked(move |b| {
+        b.set_sensitive(false);
+        spin.start();
+        let (page, ctx, b, spin) = (page.clone(), ctx.clone(), b.clone(), spin.clone());
+        gtk::glib::spawn_future_local(async move {
+            let (paths, mut vm) = (ctx.paths.clone(), ctx.vm.borrow().clone());
+            let res = gtk::gio::spawn_blocking(move || -> anyhow::Result<(VmConfig, bool)> {
+                let iso = guest_tools::ensure(&paths, &guest_tools::pinned(LOCAL_IMAGE)?)?;
+                if !vm.isos.contains(&iso) {
+                    vm.isos.push(iso);
+                    vm.save(&paths)?;
+                }
+                Ok((vm.clone(), session::state(&paths, &vm) != VmState::Stopped))
+            })
+            .await;
+            spin.stop();
+            b.set_sensitive(true);
+            match res.map_err(|e| anyhow::anyhow!("{e:?}")).and_then(|r| r) {
+                Ok((vm, running)) => {
+                    *ctx.vm.borrow_mut() = vm;
+                    guest_dialog(&page, running);
+                }
+                Err(err) => err_dialog(&page, &err),
+            }
+        });
+    });
+}
 fn force_off(page: &adw::NavigationPage, ctx: &Ctx) {
     let d = adw::AlertDialog::new(None, None);
     d.set_heading(Some("Force off this VM?"));
@@ -181,7 +249,10 @@ pub fn build(paths: &Paths, vm: &VmConfig) -> adw::NavigationPage {
     toolbar.set_content(Some(&prefs));
     let page = adw::NavigationPage::new(&toolbar, &vm.name);
     #[rustfmt::skip]
-    let ctx = Ctx { state_row, buttons, banner, spinner, busy: Rc::new(Cell::new(false)), paths: paths.clone(), vm: vm.clone() };
+    let ctx = Ctx { state_row, buttons, banner, spinner, busy: Rc::new(Cell::new(false)), paths: paths.clone(), vm: Rc::new(RefCell::new(vm.clone())) };
+    if vm.graphics == GraphicsMode::Neptune {
+        add_guest_group(page.clone(), &prefs, ctx.clone());
+    }
     let (c, p) = (ctx.clone(), page.clone());
     ctx.buttons[0].connect_clicked(move |_| start_clicked(&p, &c));
     let (c, p) = (ctx.clone(), page.clone());
