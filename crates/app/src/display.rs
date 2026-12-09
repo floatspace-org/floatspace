@@ -1,7 +1,11 @@
 use crate::mks;
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
-use std::{cell::RefCell, path::PathBuf, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    path::PathBuf,
+    rc::Rc,
+};
 use winfloat_core::{paths::Paths, vm::VmConfig};
 
 fn toplevel(win: &glib::WeakRef<adw::ApplicationWindow>) -> Option<gdk::Toplevel> {
@@ -18,6 +22,75 @@ fn status(title: &str, description: &str) -> adw::StatusPage {
     page
 }
 
+/// The guest image (the `paintable` of libmks' MksDisplayPicture) below `widget`.
+fn picture(widget: &gtk::Widget) -> Option<gtk::Widget> {
+    if widget.type_().name() == "MksDisplayPicture" {
+        return Some(widget.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(c) = child {
+        if let Some(p) = picture(&c) {
+            return Some(p);
+        }
+        child = c.next_sibling();
+    }
+    None
+}
+
+/// With VRR (adaptive sync) the panel only refreshes early when a client commits new content. Guest frames arrive
+/// unsynchronised to the host, so whenever one lands just after a refresh opportunity the panel waits for its
+/// maximum frame time (~16 ms on a 165 Hz monitor): visible judder. While the guest produces frames, commit a 1 px
+/// change every frame-clock cycle so the panel keeps refreshing at full rate (measured: ~90 → 164 frames/s).
+fn with_keepalive(display: &gtk::Widget) -> gtk::Overlay {
+    let dot = gtk::DrawingArea::builder()
+        .width_request(1)
+        .height_request(1)
+        .halign(gtk::Align::End)
+        .valign(gtk::Align::End)
+        .can_target(false)
+        .build();
+    let flip = Rc::new(Cell::new(false));
+    let f = flip.clone();
+    dot.set_draw_func(move |_, cr, _, _| {
+        cr.set_source_rgba(0., 0., 0., if f.get() { 1. / 255. } else { 0. });
+        let _ = cr.paint();
+    });
+    let last_frame = Rc::new(Cell::new(0i64));
+    let ticking = Rc::new(Cell::new(false));
+    let start = {
+        let (dot, last_frame, ticking) = (dot.clone(), last_frame.clone(), ticking.clone());
+        move || {
+            last_frame.set(glib::monotonic_time());
+            if ticking.replace(true) {
+                return;
+            }
+            let (flip, last_frame, ticking) = (flip.clone(), last_frame.clone(), ticking.clone());
+            dot.add_tick_callback(move |dot, _| {
+                if glib::monotonic_time() - last_frame.get() > 250_000 {
+                    ticking.set(false);
+                    return glib::ControlFlow::Break;
+                }
+                flip.set(!flip.get());
+                dot.queue_draw();
+                glib::ControlFlow::Continue
+            });
+        }
+    };
+    if let Some(pic) = picture(display) {
+        let hook = move |pic: &gtk::Widget| {
+            if let Some(p) = pic.property::<Option<gdk::Paintable>>("paintable") {
+                let start = start.clone();
+                p.connect_invalidate_contents(move |_| start());
+            }
+        };
+        hook(&pic);
+        pic.connect_notify_local(Some("paintable"), move |pic, _| hook(pic));
+    }
+    let overlay = gtk::Overlay::builder().child(display).build();
+    overlay.add_overlay(&dot);
+    overlay
+}
+
 fn attach(view: &adw::ToolbarView, sock: PathBuf, auto_resize: bool) {
     let spinner: gtk::Widget = adw::Spinner::new().upcast();
     view.set_content(Some(&spinner));
@@ -30,6 +103,7 @@ fn attach(view: &adw::ToolbarView, sock: PathBuf, auto_resize: bool) {
         match res {
             Ok((display, conn)) => {
                 let weak = glib::SendWeakRef::from(view.downgrade());
+                let display: gtk::Widget = with_keepalive(&display).upcast();
                 let disp = glib::SendWeakRef::from(display.downgrade());
                 conn.connect_closed(move |_, _, _| {
                     if let (Some(v), Some(d)) = (weak.upgrade(), disp.upgrade()) {
