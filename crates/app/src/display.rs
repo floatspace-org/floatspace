@@ -103,6 +103,9 @@ fn attach(view: &adw::ToolbarView, sock: PathBuf, auto_resize: bool) {
         match res {
             Ok((display, conn)) => {
                 let weak = glib::SendWeakRef::from(view.downgrade());
+                if let Some(picture) = picture(&display) {
+                    mks::forward_motion_history(&picture);
+                }
                 let display: gtk::Widget = with_keepalive(&display).upcast();
                 let disp = glib::SendWeakRef::from(display.downgrade());
                 conn.connect_closed(move |_, _, _| {
