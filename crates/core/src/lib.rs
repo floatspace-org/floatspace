@@ -1,4 +1,5 @@
 pub mod fsutil;
+pub mod guest_tools;
 pub mod host;
 pub mod paths;
 pub mod podman;
