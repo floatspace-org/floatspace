@@ -64,7 +64,7 @@ fn run_op<F>(page: &adw::NavigationPage, ctx: &Ctx, is_start: bool, f: F) where 
         let res = gtk::gio::spawn_blocking(move || f(paths, vm)).await;
         let res = res.map_err(|e| anyhow::anyhow!("{e:?}")).and_then(|r| r);
         match res {
-            Ok(()) if is_start => crate::display::open(&ctx.paths, &ctx.vm),
+            Ok(()) if is_start => crate::display::open(&ctx.paths, &ctx.vm.borrow()),
             Ok(()) => {}
             Err(err) => err_dialog(&page, &err),
         }
@@ -272,7 +272,7 @@ pub fn build(paths: &Paths, vm: &VmConfig) -> adw::NavigationPage {
     let (c, p) = (ctx.clone(), page.clone());
     ctx.buttons[3].connect_clicked(move |_| force_off(&p, &c));
     let c = ctx.clone();
-    ctx.buttons[4].connect_clicked(move |_| crate::display::open(&c.paths, &c.vm));
+    ctx.buttons[4].connect_clicked(move |_| crate::display::open(&c.paths, &c.vm.borrow()));
     let (c, p) = (ctx.clone(), page.clone());
     ctx.banner
         .connect_button_clicked(move |_| force_off(&p, &c));
