@@ -167,8 +167,15 @@ pub fn state(paths: &Paths, vm: &VmConfig) -> VmState {
     }
 }
 
+/// Presses the ACPI power button. After a long idle period Windows treats the first press as a
+/// wake-up (display off) and ignores it, so press again if the VM is still up 5 s later.
 pub fn shutdown(paths: &Paths, vm: &VmConfig) -> Result<()> {
-    Qmp::connect(&qmp_sock(paths, vm))?.powerdown()
+    Qmp::connect(&qmp_sock(paths, vm))?.powerdown()?;
+    thread::sleep(Duration::from_secs(5));
+    match Qmp::connect(&qmp_sock(paths, vm)) {
+        Ok(mut qmp) => qmp.powerdown().or(Ok(())),
+        Err(_) => Ok(()), // already gone
+    }
 }
 
 pub fn force_off(paths: &Paths, vm: &VmConfig) -> Result<()> {
