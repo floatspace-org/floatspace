@@ -61,6 +61,9 @@ pub fn podman_run_args(
     add(&mut a, &["run", "-d", "--name", &name, "--label", &label]);
     add(&mut a, &["--userns=keep-id", "--group-add", "keep-groups"]);
     add(&mut a, &["--cap-drop=all", "--security-opt", "no-new-privileges"]);
+    // `podman stop` (e.g. at host shutdown) sends SIGTERM; rt then asks Windows to shut down, which
+    // can take over a minute when the guest was idle. Podman's default would kill it after 10 s.
+    add(&mut a, &["--stop-timeout", "200"]);
     add(&mut a, &["--device", "/dev/kvm", "--device", render_node]);
     if udmabuf {
         add(&mut a, &["--device", "/dev/udmabuf"]);
@@ -167,15 +170,14 @@ pub fn state(paths: &Paths, vm: &VmConfig) -> VmState {
     }
 }
 
-/// Presses the ACPI power button. After a long idle period Windows treats the first press as a
-/// wake-up (display off) and ignores it, so press again if the VM is still up 5 s later.
+/// Presses the ACPI power button. After a long idle period Windows ignores the press (tested:
+/// 13 min idle, no shutdown within 300 s), so wake it with a Shift key press first; the shutdown
+/// itself can then take over a minute.
 pub fn shutdown(paths: &Paths, vm: &VmConfig) -> Result<()> {
-    Qmp::connect(&qmp_sock(paths, vm))?.powerdown()?;
-    thread::sleep(Duration::from_secs(5));
-    match Qmp::connect(&qmp_sock(paths, vm)) {
-        Ok(mut qmp) => qmp.powerdown().or(Ok(())),
-        Err(_) => Ok(()), // already gone
-    }
+    let mut qmp = Qmp::connect(&qmp_sock(paths, vm))?;
+    qmp.wake()?;
+    thread::sleep(Duration::from_secs(2));
+    qmp.powerdown()
 }
 
 pub fn force_off(paths: &Paths, vm: &VmConfig) -> Result<()> {
@@ -212,7 +214,7 @@ mod tests {
         #[rustfmt::skip]
         let expected = [
             "run", "-d", "--name", "winfloat-vm-11111111-2222-3333-4444-555555555555", "--label", "winfloat.vm=11111111-2222-3333-4444-555555555555", "--userns=keep-id", "--group-add", "keep-groups",
-            "--cap-drop=all", "--security-opt", "no-new-privileges", "--device", "/dev/kvm", "--device", "/dev/dri/renderD128", "--device", "/dev/udmabuf",
+            "--cap-drop=all", "--security-opt", "no-new-privileges", "--stop-timeout", "200", "--device", "/dev/kvm", "--device", "/dev/dri/renderD128", "--device", "/dev/udmabuf",
             "-v", "/vms/u:/vm:Z", "-v", "/run/u:/run/rt:Z", "-v", "/data/media/win11.iso:/media/0:ro,z",
             LOCAL_IMAGE, "run", "--vm", "/vm/vm.json",
         ];

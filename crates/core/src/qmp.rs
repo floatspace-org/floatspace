@@ -56,6 +56,12 @@ impl Qmp {
         Ok(status.to_owned())
     }
 
+    /// Taps Shift: wakes an idle guest (display off) without typing anything.
+    pub fn wake(&mut self) -> Result<()> {
+        let keys = json!({"keys": [{"type": "qcode", "data": "shift"}]});
+        self.execute("send-key", Some(keys)).map(drop)
+    }
+
     pub fn powerdown(&mut self) -> Result<()> {
         self.execute("system_powerdown", None).map(drop)
     }
