@@ -18,7 +18,7 @@ fn button(label: &str, class: Option<&str>) -> gtk::Button {
 #[derive(Clone)]
 struct Ctx {
     state_row: adw::ActionRow,
-    buttons: [gtk::Button; 4],
+    buttons: [gtk::Button; 5],
     banner: adw::Banner,
     spinner: gtk::Spinner,
     busy: Rc<Cell<bool>>,
@@ -33,6 +33,13 @@ impl Ctx {
         self.buttons[1].set_sensitive(!busy && state == VmState::Running);
         self.buttons[2].set_sensitive(!busy && matches!(state, VmState::Running | VmState::Paused));
         self.buttons[3].set_sensitive(!busy && state != VmState::Stopped);
+        let show = &self.buttons[4];
+        show.set_sensitive(!busy && matches!(state, VmState::Running | VmState::Paused));
+        if state == VmState::Running {
+            show.add_css_class("suggested-action");
+        } else {
+            show.remove_css_class("suggested-action");
+        }
         self.buttons[2].set_label(["Pause", "Resume"][(state == VmState::Paused) as usize]);
         self.banner.set_revealed(state == VmState::NotResponding);
         self.spinner
@@ -57,8 +64,10 @@ fn run_op<F>(page: &adw::NavigationPage, ctx: &Ctx, is_start: bool, f: F) where 
         let (paths, vm) = (ctx.paths.clone(), ctx.vm.clone());
         let res = gtk::gio::spawn_blocking(move || f(paths, vm)).await;
         let res = res.map_err(|e| anyhow::anyhow!("{e:?}")).and_then(|r| r);
-        if let Err(err) = res {
-            err_dialog(&page, &err);
+        match res {
+            Ok(()) if is_start => crate::display::open(&ctx.paths, &ctx.vm),
+            Ok(()) => {}
+            Err(err) => err_dialog(&page, &err),
         }
         ctx.busy.set(false);
         refresh(&ctx);
@@ -137,7 +146,7 @@ pub fn build(paths: &Paths, vm: &VmConfig) -> adw::NavigationPage {
     state_row.add_suffix(&spinner);
     status.add(&state_row);
     #[rustfmt::skip]
-    let buttons = [button("Start", Some("suggested-action")), button("Shut Down", None), button("Pause", None), button("Force Off", Some("destructive-action"))];
+    let buttons = [button("Start", Some("suggested-action")), button("Shut Down", None), button("Pause", None), button("Force Off", Some("destructive-action")), button("Show Display", None)];
     let box_ = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     for btn in &buttons {
         box_.append(btn);
@@ -191,6 +200,8 @@ pub fn build(paths: &Paths, vm: &VmConfig) -> adw::NavigationPage {
     });
     let (c, p) = (ctx.clone(), page.clone());
     ctx.buttons[3].connect_clicked(move |_| force_off(&p, &c));
+    let c = ctx.clone();
+    ctx.buttons[4].connect_clicked(move |_| crate::display::open(&c.paths, &c.vm));
     let (c, p) = (ctx.clone(), page.clone());
     ctx.banner
         .connect_button_clicked(move |_| force_off(&p, &c));

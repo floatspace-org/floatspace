@@ -1,5 +1,7 @@
 mod diagnostics;
+mod display;
 mod library;
+mod mks;
 mod vm_page;
 mod window;
 mod wizard;
@@ -7,6 +9,10 @@ mod wizard;
 use gtk::prelude::*;
 
 fn main() -> gtk::glib::ExitCode {
+    // libmks imports guest dmabufs through EGL, which GTK's Vulkan renderer cannot provide.
+    if std::env::var_os("GSK_RENDERER").is_none() {
+        std::env::set_var("GSK_RENDERER", "gl");
+    }
     let app = adw::Application::builder()
         .application_id(winfloat_core::project::APP_ID)
         .build();
