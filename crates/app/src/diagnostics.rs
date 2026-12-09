@@ -25,6 +25,19 @@ pub(crate) fn err_dialog(parent: &impl IsA<gtk::Widget>, err: &anyhow::Error) {
     d.present(Some(parent));
 }
 
+pub(crate) fn show_error(
+    parent: &impl IsA<gtk::Widget>,
+    toast: &adw::ToastOverlay,
+    err: &anyhow::Error,
+) {
+    let msg = format!("{err:#}");
+    if msg.contains('\n') || msg.len() > 80 {
+        err_dialog(parent, err);
+    } else {
+        toast.add_toast(adw::Toast::new(&msg));
+    }
+}
+
 pub fn fix_dialog(parent: &impl IsA<gtk::Widget>, on_done: impl Fn(bool) + 'static) {
     let body = "SELinux blocks containers from /dev/udmabuf. Installs a one-line SELinux module \"winfloat_udmabuf\" for the whole system (only containers explicitly given the device can use it) and asks for your password.\n\nUndo with: sudo semodule -r winfloat_udmabuf";
     let d = adw::AlertDialog::new(Some("Allow GPU buffer sharing?"), Some(body));
@@ -75,7 +88,7 @@ fn add_udmabuf_row(gfx: &adw::PreferencesGroup, usable: Option<bool>) {
     gfx.add(&r);
 }
 
-pub fn build() -> adw::PreferencesPage {
+pub fn build() -> adw::Dialog {
     let page = adw::PreferencesPage::new();
     let virt = adw::PreferencesGroup::new();
     virt.set_title("Virtualization");
@@ -114,5 +127,12 @@ pub fn build() -> adw::PreferencesPage {
             ));
         }
     });
-    page
+    let toolbar = adw::ToolbarView::new();
+    toolbar.add_top_bar(&adw::HeaderBar::new());
+    toolbar.set_content(Some(&page));
+    adw::Dialog::builder()
+        .title("System Check")
+        .content_width(520)
+        .child(&toolbar)
+        .build()
 }

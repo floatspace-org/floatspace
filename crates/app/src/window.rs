@@ -1,60 +1,53 @@
 use adw::prelude::*;
-use winfloat_core::paths::Paths;
+use gtk::gio;
+use winfloat_core::{paths::Paths, project::APP_ID};
 
 pub fn build(app: &adw::Application) {
     let paths = Paths::new().expect("cannot determine XDG directories");
-    let stack = gtk::Stack::new();
-    stack.add_titled(
-        &crate::library::build(&paths),
-        Some("library"),
-        "Virtual Machines",
-    );
-    stack.add_titled(
-        &with_header(&crate::diagnostics::build()),
-        Some("diagnostics"),
-        "Diagnostics",
-    );
-    let content = adw::NavigationPage::builder()
-        .child(&stack)
-        .title("Virtual Machines")
-        .build();
-    let sidebar = gtk::ListBox::new();
-    sidebar.add_css_class("navigation-sidebar");
-    for label in ["Virtual Machines", "Diagnostics"] {
-        let row = gtk::ListBoxRow::new();
-        row.set_child(Some(&gtk::Label::new(Some(label))));
-        sidebar.append(&row);
+    let toast = adw::ToastOverlay::new();
+    let nav = adw::NavigationView::new();
+    toast.set_child(Some(&nav));
+    let menu = gio::Menu::new();
+    for item in [
+        ("System Check", "win.system-check"),
+        ("About Winfloat", "win.about"),
+    ] {
+        let sec = gio::Menu::new();
+        sec.append(Some(item.0), Some(item.1));
+        menu.append_section(None, &sec);
     }
-    let (stack2, content2) = (stack.clone(), content.clone());
-    sidebar.connect_row_selected(move |_, row| {
-        let (name, title) = if row.is_some_and(|r| r.index() == 0) {
-            ("library", "Virtual Machines")
-        } else {
-            ("diagnostics", "Diagnostics")
-        };
-        stack2.set_visible_child_name(name);
-        content2.set_title(title);
-    });
-    let split = adw::NavigationSplitView::new();
-    sidebar.select_row(sidebar.row_at_index(0).as_ref());
-    split.set_sidebar(Some(&adw::NavigationPage::new(
-        &with_header(&sidebar),
-        "Winfloat",
-    )));
-    split.set_content(Some(&content));
-    adw::ApplicationWindow::builder()
+    let menu_btn = gtk::MenuButton::new();
+    menu_btn.set_icon_name("open-menu-symbolic");
+    menu_btn.set_menu_model(Some(&menu));
+    menu_btn.set_primary(true);
+    menu_btn.set_tooltip_text(Some("Main Menu"));
+    nav.add(&crate::library::build(&paths, &nav, &toast, &menu_btn));
+    let win = adw::ApplicationWindow::builder()
         .application(app)
         .title("Winfloat")
-        .default_width(1100)
-        .default_height(720)
-        .content(&split)
-        .build()
-        .present();
-}
-
-fn with_header(child: &impl IsA<gtk::Widget>) -> adw::ToolbarView {
-    let view = adw::ToolbarView::new();
-    view.add_top_bar(&adw::HeaderBar::new());
-    view.set_content(Some(child));
-    view
+        .default_width(960)
+        .default_height(640)
+        .content(&toast)
+        .build();
+    win.add_action_entries([
+        gio::ActionEntry::builder("system-check")
+            .activate(|w: &adw::ApplicationWindow, _, _| {
+                crate::diagnostics::build().present(Some(w))
+            })
+            .build(),
+        gio::ActionEntry::builder("about")
+            .activate(|w: &adw::ApplicationWindow, _, _| {
+                adw::AboutDialog::builder()
+                    .application_name("Winfloat")
+                    .application_icon(APP_ID)
+                    .version(env!("CARGO_PKG_VERSION"))
+                    .license_type(gtk::License::Gpl30)
+                    .developer_name("winfloat contributors")
+                    .comments("Run Windows with GPU acceleration")
+                    .build()
+                    .present(Some(w));
+            })
+            .build(),
+    ]);
+    win.present();
 }
