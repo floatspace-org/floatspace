@@ -42,6 +42,8 @@ pub struct VmConfig {
     pub height: u32,
     #[serde(default = "default_refresh_hz")]
     pub refresh_hz: u32,
+    #[serde(default)]
+    pub auto_resize: bool,
     pub isos: Vec<PathBuf>,
     pub favorite: bool,
     pub created: u64,
@@ -65,6 +67,7 @@ impl VmConfig {
             width: default_width(),
             height: default_height(),
             refresh_hz: default_refresh_hz(),
+            auto_resize: false,
             isos: Vec::new(),
             favorite: false,
             created: now(),
@@ -165,6 +168,7 @@ mod tests {
         );
         let vm: VmConfig = serde_json::from_str(&json).unwrap();
         assert_eq!((vm.width, vm.height, vm.refresh_hz), (1920, 1080, 60));
+        assert!(!vm.auto_resize);
     }
 
     #[test]

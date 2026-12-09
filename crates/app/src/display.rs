@@ -1,8 +1,14 @@
 use crate::mks;
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
-use std::path::PathBuf;
+use std::{cell::RefCell, path::PathBuf, rc::Rc};
 use winfloat_core::{paths::Paths, vm::VmConfig};
+
+fn toplevel(win: &glib::WeakRef<adw::ApplicationWindow>) -> Option<gdk::Toplevel> {
+    win.upgrade()
+        .and_then(|w| w.surface())
+        .and_downcast::<gdk::Toplevel>()
+}
 
 fn status(title: &str, description: &str) -> adw::StatusPage {
     let page = adw::StatusPage::new();
@@ -12,16 +18,24 @@ fn status(title: &str, description: &str) -> adw::StatusPage {
     page
 }
 
-fn attach(view: &adw::ToolbarView, sock: PathBuf) {
-    view.set_content(Some(&adw::Spinner::new()));
+fn attach(view: &adw::ToolbarView, sock: PathBuf, auto_resize: bool) {
+    let spinner: gtk::Widget = adw::Spinner::new().upcast();
+    view.set_content(Some(&spinner));
     let view = view.clone();
     glib::spawn_future_local(async move {
-        match mks::connect(&sock).await {
+        let res = mks::connect(&sock, auto_resize).await;
+        if view.content().as_ref() != Some(&spinner) {
+            return;
+        }
+        match res {
             Ok((display, conn)) => {
                 let weak = glib::SendWeakRef::from(view.downgrade());
+                let disp = glib::SendWeakRef::from(display.downgrade());
                 conn.connect_closed(move |_, _, _| {
-                    if let Some(view) = weak.upgrade() {
-                        view.set_content(Some(&status("The virtual machine is off", "")));
+                    if let (Some(v), Some(d)) = (weak.upgrade(), disp.upgrade()) {
+                        if v.content().as_ref() == Some(&d) {
+                            v.set_content(Some(&status("The virtual machine is off", "")));
+                        }
                     }
                 });
                 view.set_content(Some(&display));
@@ -40,11 +54,18 @@ pub fn open(paths: &Paths, vm: &VmConfig) {
     let sock = paths.vm_run_dir(vm.uuid).join("dbus.sock");
     if let Some(win) = app.windows().into_iter().find(|w| w.widget_name() == id) {
         win.present();
-        let view = win.downcast::<adw::ApplicationWindow>().ok();
-        let view = view.and_then(|w| w.content()?.downcast::<adw::ToolbarView>().ok());
-        if let Some(view) = view.filter(|v| v.content().is_some_and(|c| c.is::<adw::StatusPage>()))
-        {
-            attach(&view, sock);
+        if let Ok(win) = win.downcast::<adw::ApplicationWindow>() {
+            let auto_resize = win
+                .lookup_action("auto-resize")
+                .and_then(|a| a.state()?.get::<bool>())
+                .unwrap_or(vm.auto_resize);
+            if let Some(view) = win
+                .content()
+                .and_downcast::<adw::ToolbarView>()
+                .filter(|v| v.content().is_some_and(|c| c.is::<adw::StatusPage>()))
+            {
+                attach(&view, sock, auto_resize);
+            }
         }
         return;
     }
@@ -67,17 +88,76 @@ pub fn open(paths: &Paths, vm: &VmConfig) {
     let fullscreen = gtk::Button::from_icon_name("view-fullscreen-symbolic");
     fullscreen.set_tooltip_text(Some("Fullscreen (F11)"));
     fullscreen.set_action_name(Some("win.fullscreen"));
+    let kb = gtk::ToggleButton::new();
+    kb.set_icon_name("input-keyboard-symbolic");
+    kb.set_tooltip_text(Some(
+        "Send keyboard shortcuts to the VM (Ctrl+Alt+G releases)",
+    ));
+    let menu = gio::Menu::new();
+    menu.append(
+        Some("Resize Windows to fit the window"),
+        Some("win.auto-resize"),
+    );
+    let menu_btn = gtk::MenuButton::new();
+    menu_btn.set_icon_name("open-menu-symbolic");
+    menu_btn.set_menu_model(Some(&menu));
     let header = adw::HeaderBar::new();
+    header.pack_end(&menu_btn);
     header.pack_end(&fullscreen);
+    header.pack_end(&kb);
     let view = adw::ToolbarView::new();
     view.add_top_bar(&header);
     win.set_content(Some(&view));
-    win.add_action_entries([gio::ActionEntry::builder("fullscreen")
-        .activate(|w: &adw::ApplicationWindow, _, _| w.set_fullscreened(!w.is_fullscreen()))
-        .build()]);
+    let w = win.downgrade();
+    kb.connect_toggled(move |b| {
+        if let Some(top) = toplevel(&w) {
+            if b.is_active() {
+                top.inhibit_system_shortcuts(gdk::Event::NONE);
+            } else {
+                top.restore_system_shortcuts();
+            }
+        }
+    });
+    let ctrl = gtk::EventControllerLegacy::new();
+    ctrl.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let (kb2, w2) = (kb.clone(), win.downgrade());
+    ctrl.connect_event(move |_, ev| {
+        if ev.event_type() == gdk::EventType::ButtonPress && !kb2.is_active() {
+            let (kb3, w3) = (kb2.clone(), w2.clone());
+            glib::idle_add_local_once(move || {
+                if let Some(top) = (!kb3.is_active()).then(|| toplevel(&w3)).flatten() {
+                    top.restore_system_shortcuts();
+                }
+            });
+        }
+        glib::Propagation::Proceed
+    });
+    view.add_controller(ctrl);
+    let vm = Rc::new(RefCell::new(
+        VmConfig::load(&paths.vm_dir(vm.uuid)).unwrap_or_else(|_| vm.clone()),
+    ));
+    let auto_resize = vm.borrow().auto_resize;
+    let (paths, v2, s2, vm2) = (paths.clone(), view.clone(), sock.clone(), vm.clone());
+    win.add_action_entries([
+        gio::ActionEntry::builder("fullscreen")
+            .activate(|w: &adw::ApplicationWindow, _, _| w.set_fullscreened(!w.is_fullscreen()))
+            .build(),
+        gio::ActionEntry::builder("auto-resize")
+            .state(auto_resize.into())
+            .activate(move |_, action, _| {
+                let mut vm = vm2.borrow_mut();
+                vm.auto_resize = !vm.auto_resize;
+                action.set_state(&vm.auto_resize.into());
+                if let Err(e) = vm.save(&paths) {
+                    eprintln!("save vm config: {e:#}");
+                }
+                attach(&v2, s2.clone(), vm.auto_resize);
+            })
+            .build(),
+    ]);
     app.set_accels_for_action("win.fullscreen", &["F11"]);
     let v = view.clone();
     win.connect_fullscreened_notify(move |w| v.set_reveal_top_bars(!w.is_fullscreen()));
-    attach(&view, sock);
+    attach(&view, sock, auto_resize);
     win.present();
 }

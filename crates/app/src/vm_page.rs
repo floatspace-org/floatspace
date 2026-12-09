@@ -159,7 +159,9 @@ fn add_guest_group(page: adw::NavigationPage, prefs: &adw::PreferencesPage, ctx:
         spin.start();
         let (page, ctx, b, spin) = (page.clone(), ctx.clone(), b.clone(), spin.clone());
         gtk::glib::spawn_future_local(async move {
-            let (paths, mut vm) = (ctx.paths.clone(), ctx.vm.borrow().clone());
+            let (paths, cached) = (ctx.paths.clone(), ctx.vm.borrow().clone());
+            // Reload: the display window may have changed settings (e.g. auto_resize) since this page was built.
+            let mut vm = VmConfig::load(&paths.vm_dir(cached.uuid)).unwrap_or(cached);
             let res = gtk::gio::spawn_blocking(move || -> anyhow::Result<(VmConfig, bool)> {
                 let iso = guest_tools::ensure(&paths, &guest_tools::pinned(LOCAL_IMAGE)?)?;
                 if !vm.isos.contains(&iso) {

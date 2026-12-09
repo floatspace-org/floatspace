@@ -47,7 +47,10 @@ async fn new_session(conn: &gio::DBusConnection) -> Result<glib::Object, glib::E
 
 /// Connects to the D-Bus display socket; the widget owns the session, the connection is returned
 /// so callers can watch its `closed` signal.
-pub async fn connect(sock: &Path) -> Result<(gtk::Widget, gio::DBusConnection), glib::Error> {
+pub async fn connect(
+    sock: &Path,
+    auto_resize: bool,
+) -> Result<(gtk::Widget, gio::DBusConnection), glib::Error> {
     let flags = gio::DBusConnectionFlags::AUTHENTICATION_CLIENT
         | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION;
     let addr = format!("unix:path={}", sock.display());
@@ -65,7 +68,7 @@ pub async fn connect(sock: &Path) -> Result<(gtk::Widget, gio::DBusConnection), 
         let screen: glib::Object = from_glib_full(screen);
         let display = mks_display_new();
         mks_display_set_screen(display, screen.as_ptr());
-        mks_display_set_auto_resize(display, glib::ffi::GTRUE);
+        mks_display_set_auto_resize(display, auto_resize.into_glib());
         let widget: gtk::Widget = from_glib_none(display);
         widget.set_data("mks-session", session);
         Ok((widget, conn))
