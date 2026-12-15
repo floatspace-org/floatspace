@@ -76,6 +76,75 @@ pub fn podman_run_args(
     a
 }
 
+pub fn macos_podman_run_args(
+    vm: &VmConfig,
+    reims_home: &Path,
+    run_dir: &Path,
+    image: &str,
+    udmabuf: bool,
+    render_node: &str,
+) -> Vec<String> {
+    let name = container_name(vm.uuid);
+    let label = format!("{LABEL}={}", vm.uuid);
+    let data_mount = format!("{}:/data:Z", reims_home.display());
+    let run_mount = format!("{}:/run/fs:Z", run_dir.display());
+    let script = concat!(
+        "dbus-daemon --session --nofork --nopidfile --address=unix:path=/run/fs/dbus.sock &\n",
+        "cmd=$(reims-ctl command --headless \"$1\") || exit 1\n",
+        "cmd=$(printf \"%s\\n\" \"$cmd\" | sed \"s|^  -display none|  -display dbus,addr=unix:path=/run/fs/dbus.sock,gl=on,rendernode=$2 -qmp unix:/run/fs/qmp.sock,server=on,wait=off|\")\n",
+        "printf \"%s\\n\" \"$cmd\" > /data/last-command.sh\n",
+        "i=0; while [ ! -S /run/fs/dbus.sock ] && [ $i -lt 50 ]; do sleep 0.05; i=$((i + 1)); done\n",
+        "exec /bin/sh -c \"$cmd\"",
+    );
+    let mut a = Vec::new();
+    add(&mut a, &["run", "-d", "--name", &name, "--label", &label]);
+    add(&mut a, &["--userns=keep-id", "--group-add", "keep-groups"]);
+    add(
+        &mut a,
+        &["--cap-drop=all", "--security-opt", "no-new-privileges"],
+    );
+    add(&mut a, &["--stop-timeout", "110"]);
+    add(&mut a, &["--device", "/dev/kvm", "--device", render_node]);
+    if udmabuf {
+        add(&mut a, &["--device", "/dev/udmabuf"]);
+    }
+    add(&mut a, &["-v", &data_mount, "-v", &run_mount]);
+    add(&mut a, &["-e", "HOME=/data", "-e", "XDG_DATA_HOME=/data"]);
+    add(
+        &mut a,
+        &[
+            "-e",
+            "XDG_CONFIG_HOME=/data/config",
+            "-e",
+            "XDG_CACHE_HOME=/data/cache",
+        ],
+    );
+    add(
+        &mut a,
+        &[
+            "--entrypoint",
+            "/bin/sh",
+            image,
+            "-c",
+            script,
+            "_",
+            "vm",
+            render_node,
+        ],
+    );
+    a
+}
+
+pub fn macos_shutdown_args(vm: &VmConfig) -> Vec<String> {
+    vec![
+        "exec".into(),
+        container_name(vm.uuid),
+        "reims-ctl".into(),
+        "stop".into(),
+        "vm".into(),
+    ]
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VmState {
     Stopped,
@@ -99,18 +168,84 @@ fn qmp_sock(paths: &Paths, vm: &VmConfig) -> PathBuf {
     paths.vm_run_dir(vm.uuid).join("qmp.sock")
 }
 
+fn pick_render_node() -> Result<String> {
+    let report = host::report();
+    report
+        .render_nodes
+        .iter()
+        .find(|n| n.accessible && n.vendor == "amd")
+        .or_else(|| report.render_nodes.iter().find(|n| n.accessible))
+        .map(|n| n.path.clone())
+        .context("no accessible render node")
+}
+
+fn clean_stale_sockets(run_dir: &Path) {
+    if let Ok(entries) = fs::read_dir(run_dir) {
+        for p in entries.flatten().map(|e| e.path()) {
+            if p.extension().is_some_and(|x| x == "sock") {
+                let _ = fs::remove_file(p);
+            }
+        }
+    }
+}
+
+fn wait_qmp_ready(paths: &Paths, vm: &VmConfig) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if Qmp::connect(&qmp_sock(paths, vm)).is_ok_and(|mut q| q.status().is_ok()) {
+            return Ok(());
+        }
+        if container_state(vm.uuid).as_deref() == Some("exited") {
+            let logs =
+                podman(&["logs", "--tail", "20", &container_name(vm.uuid)]).unwrap_or_default();
+            bail!("VM exited during startup:\n{}", logs.trim());
+        }
+        if Instant::now() >= deadline {
+            bail!("QMP not ready after 30s");
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+}
+
+fn start_macos(paths: &Paths, vm: &VmConfig, render_node: &str) -> Result<()> {
+    if !crate::macos::reims_vm_dir(paths, vm)
+        .join("vm.toml")
+        .is_file()
+    {
+        bail!("macOS VM has not been created yet");
+    }
+    let reims_home = crate::macos::reims_home(paths, vm);
+    let run_dir = paths.vm_run_dir(vm.uuid);
+    fs::create_dir_all(&reims_home)?;
+    fs::create_dir_all(&run_dir)?;
+    clean_stale_sockets(&run_dir);
+    let _ = fs::remove_file(crate::macos::files_image_path(paths, vm));
+    if container_state(vm.uuid).is_some() {
+        podman(&["rm", "-i", &container_name(vm.uuid)])?;
+    }
+    let args = macos_podman_run_args(
+        vm,
+        &reims_home,
+        &run_dir,
+        crate::macos::IMAGE,
+        Path::new("/dev/udmabuf").exists(),
+        render_node,
+    );
+    podman(&args.iter().map(String::as_str).collect::<Vec<_>>())?;
+    wait_qmp_ready(paths, vm)
+}
+
 pub fn start(paths: &Paths, vm: &VmConfig, image: &str) -> Result<()> {
     if container_state(vm.uuid).as_deref() == Some("running") {
         bail!("VM {} already running", vm.uuid);
     }
-    let report = host::report();
-    #[rustfmt::skip]
-    let node = report.render_nodes.iter().find(|n| n.accessible && n.vendor == "amd")
-        .or_else(|| report.render_nodes.iter().find(|n| n.accessible))
-        .context("no accessible render node")?;
+    let render_node = pick_render_node()?;
+    if vm.is_macos() {
+        return start_macos(paths, vm, &render_node);
+    }
     let vm_dir = paths.vm_dir(vm.uuid);
     let run_dir = paths.vm_run_dir(vm.uuid);
-    write_spec(paths, vm, &node.path)?;
+    write_spec(paths, vm, &render_node)?;
     for d in ["disks", "firmware", "tpm", "logs"] {
         fs::create_dir_all(vm_dir.join(d))?;
     }
@@ -128,13 +263,7 @@ pub fn start(paths: &Paths, vm: &VmConfig, image: &str) -> Result<()> {
             bail!("disk create failed: {out}");
         }
     }
-    if let Ok(entries) = fs::read_dir(&run_dir) {
-        for p in entries.flatten().map(|e| e.path()) {
-            if p.extension().is_some_and(|x| x == "sock") {
-                let _ = fs::remove_file(p);
-            }
-        }
-    }
+    clean_stale_sockets(&run_dir);
     if container_state(vm.uuid).is_some() {
         podman(&["rm", "-i", &container_name(vm.uuid)])?;
     }
@@ -142,18 +271,9 @@ pub fn start(paths: &Paths, vm: &VmConfig, image: &str) -> Result<()> {
     let media: Vec<PathBuf> = vm.isos.iter().map(|p| import_media(paths, p)).collect::<Result<_>>()?;
     #[rustfmt::skip]
     let args = podman_run_args(vm, &vm_dir, &run_dir, &media, image,
-        Path::new("/dev/udmabuf").exists(), &node.path);
+        Path::new("/dev/udmabuf").exists(), &render_node);
     podman(&args.iter().map(String::as_str).collect::<Vec<_>>())?;
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        if Qmp::connect(&qmp_sock(paths, vm)).is_ok_and(|mut q| q.status().is_ok()) {
-            return Ok(());
-        }
-        if Instant::now() >= deadline {
-            bail!("QMP not ready after 30s");
-        }
-        thread::sleep(Duration::from_millis(200));
-    }
+    wait_qmp_ready(paths, vm)
 }
 
 pub fn state(paths: &Paths, vm: &VmConfig) -> VmState {
@@ -170,10 +290,12 @@ pub fn state(paths: &Paths, vm: &VmConfig) -> VmState {
     }
 }
 
-/// Presses the ACPI power button. After a long idle period Windows ignores the press (tested:
-/// 13 min idle, no shutdown within 300 s), so wake it with a Shift key press first; the shutdown
-/// itself can then take over a minute.
+/// Presses the ACPI power button (Windows, after Shift-wake) or runs `reims-ctl stop vm` (macOS).
 pub fn shutdown(paths: &Paths, vm: &VmConfig) -> Result<()> {
+    if vm.is_macos() {
+        let args = macos_shutdown_args(vm);
+        return podman(&args.iter().map(String::as_str).collect::<Vec<_>>()).map(drop);
+    }
     let mut qmp = Qmp::connect(&qmp_sock(paths, vm))?;
     qmp.wake()?;
     thread::sleep(Duration::from_secs(2));
@@ -225,5 +347,68 @@ mod tests {
         #[rustfmt::skip]
         let off = podman_run_args(&vm, Path::new("/v"), Path::new("/r"), &[], "img", false, "/dev/dri/renderD128");
         assert!(!off.iter().any(|a| a == "/dev/udmabuf"));
+    }
+
+    #[test]
+    fn golden_macos_run_and_shutdown_args() {
+        let mut vm = VmConfig::new("Mac", "macos-tahoe", None);
+        vm.uuid = Uuid::parse_str("11111111-2222-3333-4444-555555555555").unwrap();
+        assert!(vm.is_macos());
+        let args = macos_podman_run_args(
+            &vm,
+            Path::new("/vms/u/reims"),
+            Path::new("/run/u"),
+            crate::macos::IMAGE,
+            true,
+            "/dev/dri/renderD128",
+        );
+        assert_eq!(
+            args[0..4],
+            [
+                "run",
+                "-d",
+                "--name",
+                "floatspace-vm-11111111-2222-3333-4444-555555555555"
+            ]
+        );
+        assert!(args.windows(2).any(|w| w
+            == [
+                "--label",
+                "floatspace.vm=11111111-2222-3333-4444-555555555555"
+            ]));
+        assert!(args.windows(2).any(|w| w == ["--stop-timeout", "110"]));
+        assert!(args.windows(2).any(|w| w == ["--device", "/dev/udmabuf"]));
+        assert!(args.windows(2).any(|w| w == ["-v", "/vms/u/reims:/data:Z"]));
+        assert!(args.windows(2).any(|w| w == ["-v", "/run/u:/run/fs:Z"]));
+        assert!(args.iter().any(|a| a.contains("dbus-daemon --session")));
+        assert!(args
+            .iter()
+            .any(|a| a
+                .contains("-display dbus,addr=unix:path=/run/fs/dbus.sock,gl=on,rendernode=$2")));
+        assert!(args
+            .iter()
+            .any(|a| a.contains("-qmp unix:/run/fs/qmp.sock,server=on,wait=off")));
+        assert_eq!(args[args.len() - 3..], ["_", "vm", "/dev/dri/renderD128"]);
+
+        let off = macos_podman_run_args(
+            &vm,
+            Path::new("/v/reims"),
+            Path::new("/r"),
+            "img",
+            false,
+            "/dev/dri/renderD128",
+        );
+        assert!(!off.iter().any(|a| a == "/dev/udmabuf"));
+
+        assert_eq!(
+            macos_shutdown_args(&vm),
+            [
+                "exec",
+                "floatspace-vm-11111111-2222-3333-4444-555555555555",
+                "reims-ctl",
+                "stop",
+                "vm",
+            ]
+        );
     }
 }
