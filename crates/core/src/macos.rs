@@ -1,4 +1,4 @@
-//! macOS guests via reims-vgpu (steelbrain/reims-vgpu, its QEMU fork + our D-Bus display patches).
+//! macOS guests via reims-vgpu (our forks floatspace-org/reims-vgpu + qemu-reims-vgpu, branch floatspace/main).
 //!
 //! The VM runs in the `IMAGE` container (rootless, same policy flags as Windows VMs) with QEMU's
 //! D-Bus display on `vm_run_dir/dbus.sock` and QMP on `vm_run_dir/qmp.sock`, so the existing
@@ -42,24 +42,6 @@ const IMAGE_FILES: &[(&str, &str)] = &[
     (
         "Containerfile",
         include_str!("../../../macos-image/Containerfile"),
-    ),
-    (
-        "patches/qemu/0001-ui-dbus-allow-anonymous-auth-on-peer-to-peer-D-Bus-s.patch",
-        include_str!(
-            "../../../macos-image/patches/qemu/0001-ui-dbus-allow-anonymous-auth-on-peer-to-peer-D-Bus-s.patch"
-        ),
-    ),
-    (
-        "patches/qemu/0002-ui-dbus-send-UpdateDMABUF-after-registering-a-listen.patch",
-        include_str!(
-            "../../../macos-image/patches/qemu/0002-ui-dbus-send-UpdateDMABUF-after-registering-a-listen.patch"
-        ),
-    ),
-    (
-        "patches/qemu/0003-ui-dbus-refresh-listeners-at-60-Hz.patch",
-        include_str!(
-            "../../../macos-image/patches/qemu/0003-ui-dbus-refresh-listeners-at-60-Hz.patch"
-        ),
     ),
 ];
 
@@ -670,10 +652,6 @@ mod tests {
         let dir = tempdir().unwrap();
         write_image_recipe(dir.path()).unwrap();
         assert!(dir.path().join("Containerfile").is_file());
-        assert!(dir
-            .path()
-            .join("patches/qemu/0003-ui-dbus-refresh-listeners-at-60-Hz.patch")
-            .is_file());
         assert_eq!(
             build_image_args(dir.path()),
             [

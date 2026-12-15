@@ -19,17 +19,18 @@ ENV CARGO_HOME=/root/.cargo \
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
     | sh -s -- -y --default-toolchain none --no-modify-path
 
-ARG REIMS_REV=35ae0d81e4ed4563c852cbee201f7913cca32817
-ARG QEMU_REV=31d53121f2af24c299b76824645953e4934aa98b
+# Our forks (branch floatspace/main): upstream + the D-Bus display fixes and headless dma-buf frame export.
+ARG REIMS_REV=4e3cb046237509e740fdd8048167d7dba138d837
+ARG QEMU_REV=3fdc0b80d17c5f2784ae0b94697fa9964ebb7ed2
 
 WORKDIR /src/reims-vgpu
 
 RUN git init . \
-    && git remote add origin https://github.com/steelbrain/reims-vgpu.git \
+    && git remote add origin https://github.com/floatspace-org/reims-vgpu.git \
     && (git fetch --depth 1 origin "${REIMS_REV}" || git fetch origin "${REIMS_REV}") \
     && git checkout --detach FETCH_HEAD \
     && git init vendor/qemu \
-    && git -C vendor/qemu remote add origin https://github.com/steelbrain/qemu-reims-vgpu.git \
+    && git -C vendor/qemu remote add origin https://github.com/floatspace-org/qemu-reims-vgpu.git \
     && (git -C vendor/qemu fetch --depth 1 origin "${QEMU_REV}" || git -C vendor/qemu fetch origin "${QEMU_REV}") \
     && git -C vendor/qemu checkout --detach FETCH_HEAD \
     && rustup toolchain install
@@ -37,10 +38,6 @@ RUN git init . \
 RUN CARGO_TARGET_DIR=/build/target cargo xtask dist --platform vulkan \
     && test -f /build/target/dist-vulkan/lib/pkgconfig/reims-vgpu.pc \
     && test -x /build/target/dist-vulkan/bin/reims-vgpu-compile
-
-# Floatspace: our D-Bus display fixes (late viewers, auth from a container, disconnects, 60 Hz refresh); after the library so a patch change rebuilds only QEMU.
-COPY patches/qemu /patches
-RUN git -C vendor/qemu -c user.name=floatspace -c user.email=noreply@floatspace.invalid am /patches/*.patch
 
 RUN mkdir -p /build/qemu \
     && cd /build/qemu \

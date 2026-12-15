@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Build broker for sandboxed agents working on the reims forks (they cannot run podman themselves).
+
+Usage (by the orchestrator, outside any sandbox):  manager/dev/fork-broker <forks dir>
+Agents call <forks>/dev/fl <command> (writes a request into <forks>/dev/.broker/, waits for the answer).
+Lives outside the agents' writable folders on purpose: only these fixed commands run, arguments validated:
+  check                      cargo check --workspace --all-targets (reims-vgpu, Linux target)
+  test PKG [FILTER]          cargo test -p PKG [-- FILTER]
+  clippy PKG                 cargo clippy -p PKG --all-targets -- -D warnings
+  fmt                        cargo fmt --all --check
+  header                     cargo xtask header   (regenerates reims_vgpu.h, if the xtask has it)
+  dist                       cargo xtask dist --platform vulkan  (the C library QEMU links)
+  qemu                       configure (once) + ninja qemu-system-x86_64 against the last `dist`
+All in localhost/floatspace-forks-dev (forks/dev/Containerfile); target/build dirs in podman volumes; 3 GB memory
+cap, one build at a time across all brokers.
+"""
+import fcntl, os, re, shlex, subprocess, sys, time
+from pathlib import Path
+
+forks = Path(sys.argv[1]).resolve()
+box = forks / "dev" / ".broker"
+box.mkdir(parents=True, exist_ok=True)
+IMG = "localhost/floatspace-forks-dev"
+PKG = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}$")
+FILTER = re.compile(r"[A-Za-z0-9_:]{1,120}$")
+QEMU_CONFIGURE = (
+    "[ -f /build/qemu/build.ninja ] || { mkdir -p /build/qemu && cd /build/qemu && "
+    "PKG_CONFIG_PATH=/build/target/dist-vulkan/lib/pkgconfig /src/reims-vgpu/vendor/qemu/configure "
+    "--prefix=/opt/reims/qemu --target-list=x86_64-softmmu --enable-kvm --disable-sdl --disable-gtk "
+    "--enable-dbus-display --enable-opengl --enable-slirp --enable-libusb --disable-spice --enable-gnutls "
+    "--disable-vnc-jpeg --enable-reims-vgpu --disable-docs --disable-tests --disable-werror; } && "
+    "ninja -C /build/qemu qemu-system-x86_64"
+)
+
+
+def run(shell_cmd, timeout=3600):
+    args = ["podman", "run", "--rm", "--memory", os.environ.get("DEV_MEMORY", "3g"),
+            "--cap-drop=all", "--security-opt", "no-new-privileges",
+            "-v", f"{forks / 'reims-vgpu'}:/src/reims-vgpu:z",
+            "-v", f"{forks / 'qemu-reims-vgpu'}:/src/reims-vgpu/vendor/qemu:z",
+            "-v", "floatspace-forks-cargo:/root/.cargo/registry", "-v", "floatspace-forks-build:/build",
+            "-e", "CARGO_TARGET_DIR=/build/target", "-w", "/src/reims-vgpu", IMG, "sh", "-c", shell_cmd]
+    lockfile = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "floatspace-build.lock")
+    with open(lockfile, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        p = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+    out = (p.stdout + p.stderr).splitlines()
+    return f"exit {p.returncode}\n" + "\n".join(out[-200:])
+
+
+def handle(a):
+    cmd, a = a[0], a[1:]
+    q = shlex.quote
+    if cmd == "check" and not a:
+        return run("cargo check --workspace --all-targets --target x86_64-unknown-linux-gnu")
+    if cmd == "test" and 1 <= len(a) <= 2 and PKG.match(a[0]) and (len(a) == 1 or FILTER.match(a[1])):
+        return run(f"cargo test -p {q(a[0])}" + (f" -- {q(a[1])}" if len(a) == 2 else ""))
+    if cmd == "clippy" and len(a) == 1 and PKG.match(a[0]):
+        return run(f"cargo clippy -p {q(a[0])} --all-targets -- -D warnings")
+    if cmd == "fmt" and not a:
+        return run("cargo fmt --all --check")
+    if cmd == "header" and not a:
+        return run("cargo xtask header")
+    if cmd == "dist" and not a:
+        return run("cargo xtask dist --platform vulkan")
+    if cmd == "qemu" and not a:
+        return run(QEMU_CONFIGURE)
+    return "unknown or malformed command; see manager/dev/fork-broker docstring"
+
+
+print(f"fork broker for {forks}, box {box}", flush=True)
+while True:
+    for req in sorted(box.glob("*.req")):
+        try:
+            argv = shlex.split(req.read_text().strip())
+            req.unlink()
+            print("<<", argv, flush=True)
+            out = handle(argv) if argv else "empty request"
+        except Exception as e:
+            out = f"broker error: {e}"
+        tmp = req.with_suffix(".tmp")
+        tmp.write_text(out + "\n")
+        tmp.rename(req.with_suffix(".out"))
+    time.sleep(0.3)

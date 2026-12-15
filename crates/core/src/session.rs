@@ -88,10 +88,12 @@ pub fn macos_podman_run_args(
     let label = format!("{LABEL}={}", vm.uuid);
     let data_mount = format!("{}:/data:Z", reims_home.display());
     let run_mount = format!("{}:/run/fs:Z", run_dir.display());
+    // Headless dma-buf frames are paced at this rate (our reims fork's `refresh-hz`, 1..=500).
+    let refresh = vm.refresh_hz.clamp(1, 500).to_string();
     let script = concat!(
         "dbus-daemon --session --nofork --nopidfile --address=unix:path=/run/fs/dbus.sock &\n",
         "cmd=$(reims-ctl command --headless \"$1\") || exit 1\n",
-        "cmd=$(printf \"%s\\n\" \"$cmd\" | sed \"s|^  -display none|  -display dbus,addr=unix:path=/run/fs/dbus.sock,gl=on,rendernode=$2 -qmp unix:/run/fs/qmp.sock,server=on,wait=off|\")\n",
+        "cmd=$(printf \"%s\\n\" \"$cmd\" | sed -e \"s|^  -display none|  -display dbus,addr=unix:path=/run/fs/dbus.sock,gl=on,rendernode=$2 -qmp unix:/run/fs/qmp.sock,server=on,wait=off|\" -e \"s|reims-graphics-pci,|reims-graphics-pci,refresh-hz=$3,|\")\n",
         "printf \"%s\\n\" \"$cmd\" > /data/last-command.sh\n",
         "i=0; while [ ! -S /run/fs/dbus.sock ] && [ $i -lt 50 ]; do sleep 0.05; i=$((i + 1)); done\n",
         "exec /bin/sh -c \"$cmd\"",
@@ -130,6 +132,7 @@ pub fn macos_podman_run_args(
             "_",
             "vm",
             render_node,
+            &refresh,
         ],
     );
     a
@@ -388,7 +391,7 @@ mod tests {
         assert!(args
             .iter()
             .any(|a| a.contains("-qmp unix:/run/fs/qmp.sock,server=on,wait=off")));
-        assert_eq!(args[args.len() - 3..], ["_", "vm", "/dev/dri/renderD128"]);
+        assert_eq!(args[args.len() - 4..], ["_", "vm", "/dev/dri/renderD128", "60"]);
 
         let off = macos_podman_run_args(
             &vm,

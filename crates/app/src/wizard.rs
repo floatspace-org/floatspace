@@ -322,7 +322,7 @@ pub fn open(
     os.connect_selected_notify({
         let update = update.clone();
         let (name, cpus, ram, disk) = (name.clone(), cpus.clone(), ram.clone(), disk.clone());
-        let (mode, refresh_row, width_row) = (mode.clone(), refresh_row.clone(), width_row.clone());
+        let (mode, width_row) = (mode.clone(), width_row.clone());
         let versions = versions.clone();
         let previous = Cell::new(0);
         let other_resources = Cell::new((f64::from(8.min(threads)), 8.min(memory) as f64, 128.0));
@@ -352,7 +352,6 @@ pub fn open(
             media.set_visible(!is_mac);
             mac_media.set_visible(is_mac);
             mode.set_visible(!is_mac);
-            refresh_row.set_visible(!is_mac);
             width_row.set_subtitle(if is_mac {
                 ""
             } else {
