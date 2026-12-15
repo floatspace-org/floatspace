@@ -1,10 +1,10 @@
 use crate::diagnostics::{fix_dialog, show_error};
 use adw::prelude::*;
-use gtk::gio;
-use std::{cell::Cell, cell::RefCell, rc::Rc};
 use floatspace_core::session::{self, VmState, LOCAL_IMAGE};
 use floatspace_core::vm::{GraphicsMode, VmConfig};
-use floatspace_core::{guest_tools, host, paths::Paths};
+use floatspace_core::{guest_tools, host, macos, paths::Paths};
+use gtk::gio;
+use std::{cell::Cell, cell::RefCell, rc::Rc};
 
 pub(crate) fn state_label(s: VmState) -> &'static str {
     [
@@ -22,7 +22,28 @@ pub(crate) fn os_label(os: &str) -> &str {
         "win11" => "Windows 11",
         "win10" => "Windows 10",
         "windows" => "Windows",
-        other => other,
+        other => macos::VERSIONS
+            .iter()
+            .find(|version| version.os == other)
+            .map_or(other, |version| version.title),
+    }
+}
+
+struct MacosMedia {
+    installer: adw::Banner,
+    files: adw::Banner,
+    copy: adw::ActionRow,
+    spinner: gtk::Spinner,
+    busy: Cell<bool>,
+}
+
+impl MacosMedia {
+    fn set_busy(&self, busy: bool) {
+        self.busy.set(busy);
+        self.spinner.set_spinning(busy);
+        self.installer.set_sensitive(!busy);
+        self.files.set_sensitive(!busy);
+        self.copy.set_sensitive(!busy && !self.files.is_revealed());
     }
 }
 
@@ -34,20 +55,22 @@ struct Ctx {
     guest_spinner: gtk::Spinner,
     btns: [gtk::Button; 3],
     pause_menu: gio::Menu,
-    actions: gio::SimpleActionGroup,
+    actions: gtk::glib::WeakRef<gio::SimpleActionGroup>,
     busy: Rc<Cell<bool>>,
     installing: Rc<Cell<bool>>,
     last_paused: Rc<Cell<Option<bool>>>,
     paths: Paths,
     toast: adw::ToastOverlay,
     vm: Rc<RefCell<VmConfig>>,
+    media: Option<Rc<MacosMedia>>,
 }
 
 impl Ctx {
     fn set_enabled(&self, name: &str, enabled: bool) {
         if let Some(a) = self
             .actions
-            .lookup_action(name)
+            .upgrade()
+            .and_then(|actions| actions.lookup_action(name))
             .and_downcast::<gio::SimpleAction>()
         {
             a.set_enabled(enabled);
@@ -79,7 +102,7 @@ impl Ctx {
             "display",
             !busy && matches!(state, VmState::Running | VmState::Paused),
         );
-        let neptune = self.vm.borrow().graphics == GraphicsMode::Neptune;
+        let neptune = self.media.is_none() && self.vm.borrow().graphics == GraphicsMode::Neptune;
         self.set_enabled("install-drivers", neptune && !self.installing.get());
         let show_start = matches!(state, VmState::Stopped | VmState::Starting);
         self.btns[0].set_visible(show_start);
@@ -106,8 +129,29 @@ fn refresh(ctx: &Ctx) {
     let ctx = ctx.clone();
     gtk::glib::spawn_future_local(async move {
         let (paths, vm) = (ctx.paths.clone(), ctx.vm.borrow().clone());
-        if let Ok(state) = gtk::gio::spawn_blocking(move || session::state(&paths, &vm)).await {
+        if let Ok((state, media)) = gio::spawn_blocking(move || {
+            let state = session::state(&paths, &vm);
+            let media = vm.is_macos().then(|| {
+                (
+                    macos::installer_attached(&paths, &vm),
+                    macos::files_attached(&paths, &vm),
+                )
+            });
+            (state, media)
+        })
+        .await
+        {
             ctx.apply(state, ctx.busy.get());
+            if let (Some(media), Some((installer, files))) = (&ctx.media, media) {
+                media
+                    .copy
+                    .set_visible(state == VmState::Running && !ctx.busy.get());
+                if !media.busy.get() {
+                    media.installer.set_revealed(installer);
+                    media.files.set_revealed(files);
+                    media.copy.set_sensitive(!files);
+                }
+            }
         }
     });
 }
@@ -150,12 +194,19 @@ pub(crate) fn start_vm(
                 paths.clone(),
                 vm.clone(),
                 true,
-                |p, v| session::start(&p, &v, LOCAL_IMAGE),
+                |p, v| {
+                    let image = if v.is_macos() {
+                        macos::IMAGE
+                    } else {
+                        LOCAL_IMAGE
+                    };
+                    session::start(&p, &v, image)
+                },
                 move || cb(false),
             );
         }
     };
-    if vm.graphics != GraphicsMode::Neptune {
+    if vm.is_macos() || vm.graphics != GraphicsMode::Neptune {
         return launch();
     }
     on_busy(true);
@@ -263,14 +314,82 @@ fn install_drivers(page: &adw::NavigationPage, ctx: &Ctx) {
 fn force_off(page: &adw::NavigationPage, ctx: &Ctx) {
     let d = adw::AlertDialog::new(None, None);
     d.set_heading(Some("Force off this VM?"));
-    d.set_body("Unsaved data in Windows will be lost.");
+    let is_mac = ctx.vm.borrow().is_macos();
+    d.set_body(if is_mac {
+        "Unsaved data in macOS will be lost."
+    } else {
+        "Unsaved data in Windows will be lost."
+    });
     d.add_responses(&[("cancel", "Cancel"), ("force", "Force Off")]);
+    if is_mac {
+        d.set_close_response("cancel");
+    }
     d.set_response_appearance("force", adw::ResponseAppearance::Destructive);
     d.present(Some(page));
     let ctx = ctx.clone();
     d.connect_response(None, move |_, id| {
         if id == "force" {
             ctx.run(session::force_off);
+        }
+    });
+}
+
+fn run_media_op(
+    ctx: &Ctx,
+    op: impl FnOnce(Paths, VmConfig) -> anyhow::Result<()> + Send + 'static,
+) {
+    let Some(media) = &ctx.media else { return };
+    if media.busy.get() {
+        return;
+    }
+    media.set_busy(true);
+    let (ctx, media) = (ctx.clone(), media.clone());
+    let vm = ctx.vm.borrow().clone();
+    run_vm_op(
+        &ctx.toast.clone(),
+        ctx.paths.clone(),
+        vm,
+        false,
+        op,
+        move || {
+            media.set_busy(false);
+            refresh(&ctx);
+        },
+    );
+}
+
+fn copy_files(page: &adw::NavigationPage, ctx: &Ctx) {
+    let window = page.root().and_downcast::<gtk::Window>();
+    let chooser = gtk::FileDialog::builder()
+        .title("Copy Files to VM (less than 4 GiB per file)")
+        .accept_label("Copy")
+        .build();
+    let ctx = ctx.clone();
+    chooser.open_multiple(window.as_ref(), gio::Cancellable::NONE, move |result| {
+        let files = match result {
+            Ok(files) => files,
+            Err(err)
+                if err.matches(gtk::DialogError::Dismissed)
+                    || err.matches(gtk::DialogError::Cancelled) =>
+            {
+                return
+            }
+            Err(err) => return show_error(&ctx.toast, &ctx.toast, &err.into()),
+        };
+        let paths: Option<Vec<_>> = files
+            .iter::<gio::File>()
+            .map(|file| file.ok()?.path())
+            .collect();
+        let Some(paths) = paths else {
+            show_error(
+                &ctx.toast,
+                &ctx.toast,
+                &anyhow::anyhow!("Choose files saved on this computer."),
+            );
+            return;
+        };
+        if !paths.is_empty() {
+            run_media_op(&ctx, move |p, v| macos::attach_files(&p, &v, &paths));
         }
     });
 }
@@ -289,6 +408,7 @@ fn action_btn(label: Option<&str>, icon: Option<&str>, act: &str, suggested: boo
 }
 
 pub fn build(paths: &Paths, vm: &VmConfig, toast: &adw::ToastOverlay) -> adw::NavigationPage {
+    let is_mac = vm.is_macos();
     let banner = adw::Banner::new("The virtual machine is not responding");
     banner.set_button_label(Some("Force Off"));
     let prefs = adw::PreferencesPage::new();
@@ -321,18 +441,23 @@ pub fn build(paths: &Paths, vm: &VmConfig, toast: &adw::ToastOverlay) -> adw::Na
     } else {
         "Basic"
     };
+    let resolution = if is_mac {
+        format!("{}×{}", vm.width, vm.height)
+    } else {
+        format!("{}×{} @ {} Hz", vm.width, vm.height, vm.refresh_hz)
+    };
     for (title, value) in [
         ("Operating system", os_label(&vm.os).to_owned()),
         ("vCPUs", vm.cpus.to_string()),
         ("Memory (GiB)", (vm.memory_mib / 1024).to_string()),
         ("Disk (GiB)", vm.disk_gib.to_string()),
         ("Graphics", gfx.to_owned()),
-        (
-            "Resolution",
-            format!("{}×{} @ {} Hz", vm.width, vm.height, vm.refresh_hz),
-        ),
+        ("Resolution", resolution),
         ("Installation media", media),
     ] {
+        if is_mac && matches!(title, "Graphics" | "Installation media") {
+            continue;
+        }
         let r = adw::ActionRow::new();
         r.set_title(title);
         r.set_subtitle(&value);
@@ -340,7 +465,7 @@ pub fn build(paths: &Paths, vm: &VmConfig, toast: &adw::ToastOverlay) -> adw::Na
         config.add(&r);
     }
     let guest_spinner = gtk::Spinner::new();
-    if vm.graphics == GraphicsMode::Neptune {
+    if !is_mac && vm.graphics == GraphicsMode::Neptune {
         let guest = adw::PreferencesGroup::new();
         guest.set_title("Guest Drivers");
         let row = adw::ActionRow::new();
@@ -362,7 +487,9 @@ pub fn build(paths: &Paths, vm: &VmConfig, toast: &adw::ToastOverlay) -> adw::Na
     let pause_menu = gio::Menu::new();
     let other_menu = gio::Menu::new();
     other_menu.append(Some("Force Off…"), Some("vm.force-off"));
-    other_menu.append(Some("Install Guest Drivers…"), Some("vm.install-drivers"));
+    if !is_mac {
+        other_menu.append(Some("Install Guest Drivers…"), Some("vm.install-drivers"));
+    }
     let more_menu = gio::Menu::new();
     more_menu.append_section(None, &pause_menu);
     more_menu.append_section(None, &other_menu);
@@ -377,6 +504,34 @@ pub fn build(paths: &Paths, vm: &VmConfig, toast: &adw::ToastOverlay) -> adw::Na
     header.pack_end(&start_btn);
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
+    let media = is_mac.then(|| {
+        let installer = adw::Banner::new("Installer attached — remove it once macOS is installed");
+        installer.set_button_label(Some("Remove Installer"));
+        let files = adw::Banner::new(
+            "Files attached as a USB drive named FLOATSPACE — eject it in macOS, then Unplug",
+        );
+        files.set_button_label(Some("Unplug"));
+        toolbar.add_top_bar(&installer);
+        toolbar.add_top_bar(&files);
+        let copy = adw::ActionRow::builder()
+            .title("Copy Files to VM…")
+            .subtitle("Each file must be smaller than 4 GiB")
+            .visible(false)
+            .activatable(true)
+            .build();
+        copy.add_prefix(&gtk::Image::from_icon_name("drive-harddisk-usb-symbolic"));
+        let spinner = gtk::Spinner::new();
+        copy.add_suffix(&spinner);
+        copy.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+        status.add(&copy);
+        Rc::new(MacosMedia {
+            installer,
+            files,
+            copy,
+            spinner,
+            busy: Cell::new(false),
+        })
+    });
     toolbar.set_content(Some(&prefs));
     let page = adw::NavigationPage::new(&toolbar, &vm.name);
     let actions = gio::SimpleActionGroup::new();
@@ -388,13 +543,14 @@ pub fn build(paths: &Paths, vm: &VmConfig, toast: &adw::ToastOverlay) -> adw::Na
         guest_spinner,
         btns: [start_btn, display_btn, shutdown_btn],
         pause_menu,
-        actions: actions.clone(),
+        actions: actions.downgrade(),
         busy: Rc::new(Cell::new(false)),
         installing: Rc::new(Cell::new(false)),
         last_paused: Rc::new(Cell::new(None)),
         paths: paths.clone(),
         toast: toast.clone(),
         vm: Rc::new(RefCell::new(vm.clone())),
+        media,
     };
     let reg = |name: &str, f: Box<dyn Fn()>| {
         let a = gio::SimpleAction::new(name, None);
@@ -426,18 +582,70 @@ pub fn build(paths: &Paths, vm: &VmConfig, toast: &adw::ToastOverlay) -> adw::Na
             });
         }),
     );
-    let (p, c) = (page.clone(), ctx.clone());
-    reg("force-off", Box::new(move || force_off(&p, &c)));
-    let (p, c) = (page.clone(), ctx.clone());
-    reg("install-drivers", Box::new(move || install_drivers(&p, &c)));
+    let (p, c) = (page.downgrade(), ctx.clone());
+    reg(
+        "force-off",
+        Box::new(move || {
+            if let Some(p) = p.upgrade() {
+                force_off(&p, &c);
+            }
+        }),
+    );
+    if let Some(media) = &ctx.media {
+        for (name, banner, op) in [
+            (
+                "eject-installer",
+                &media.installer,
+                macos::eject_installer as VmOp,
+            ),
+            ("unplug-files", &media.files, macos::detach_files),
+        ] {
+            let c = ctx.clone();
+            reg(
+                name,
+                Box::new(move || run_media_op(&c, move |p, v| op(&p, &v))),
+            );
+            ctx.set_enabled(name, true);
+            let actions = actions.downgrade();
+            banner.connect_button_clicked(move |_| {
+                if let Some(actions) = actions.upgrade() {
+                    actions.activate_action(name, None);
+                }
+            });
+        }
+        let (p, c) = (page.downgrade(), ctx.clone());
+        reg(
+            "copy-files",
+            Box::new(move || {
+                if let Some(p) = p.upgrade() {
+                    copy_files(&p, &c);
+                }
+            }),
+        );
+        ctx.set_enabled("copy-files", true);
+        media.copy.set_action_name(Some("vm.copy-files"));
+    } else {
+        let (p, c) = (page.downgrade(), ctx.clone());
+        reg(
+            "install-drivers",
+            Box::new(move || {
+                if let Some(p) = p.upgrade() {
+                    install_drivers(&p, &c);
+                }
+            }),
+        );
+    }
     let c = ctx.clone();
     reg(
         "display",
         Box::new(move || crate::display::open(&c.paths, &c.vm.borrow())),
     );
-    let (p, c) = (page.clone(), ctx.clone());
-    ctx.banner
-        .connect_button_clicked(move |_| force_off(&p, &c));
+    let weak_actions = actions.downgrade();
+    ctx.banner.connect_button_clicked(move |_| {
+        if let Some(actions) = weak_actions.upgrade() {
+            actions.activate_action("force-off", None);
+        }
+    });
     ctx.apply(VmState::Stopped, false);
     refresh(&ctx);
     let weak = page.downgrade();
