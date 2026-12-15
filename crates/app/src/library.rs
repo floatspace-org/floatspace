@@ -1,12 +1,12 @@
 use crate::vm_page::{os_label, run_vm_op, start_vm, state_label};
 use adw::prelude::*;
-use gtk::glib;
-use std::{cell::Cell, cell::RefCell, rc::Rc};
 use floatspace_core::{
     paths::Paths,
     session::{self, VmState},
     vm::VmConfig,
 };
+use gtk::glib;
+use std::{cell::Cell, cell::RefCell, rc::Rc};
 
 #[derive(Clone)]
 struct VmRow {
@@ -71,7 +71,18 @@ fn new_vm(lib: &Library) -> impl Fn(&gtk::Button) {
     let lib = lib.clone();
     move |button| {
         let lib2 = lib.clone();
-        crate::wizard::open(button, &lib.paths, move || rebuild(&lib2));
+        crate::wizard::open(button, &lib.paths, move |vm| {
+            rebuild(&lib2);
+            if vm.is_macos() {
+                open_vm(&lib2, vm);
+            }
+        });
+    }
+}
+
+fn open_vm(lib: &Library, vm: &VmConfig) {
+    if let (Some(nav), Some(toast)) = (lib.nav.upgrade(), lib.toast.upgrade()) {
+        nav.push(&crate::vm_page::build(&lib.paths, vm, &toast));
     }
 }
 
@@ -141,7 +152,7 @@ fn build_list(lib: &Library) -> gtk::Widget {
         return adw::StatusPage::builder()
             .icon_name("computer-symbolic")
             .title("No Virtual Machines")
-            .description("Create a virtual machine to run Windows with GPU acceleration.")
+            .description("Create a virtual machine to run Windows or macOS.")
             .child(&create)
             .build()
             .into();
@@ -152,7 +163,11 @@ fn build_list(lib: &Library) -> gtk::Widget {
     list.set_selection_mode(gtk::SelectionMode::None);
     let mut new_rows = Vec::with_capacity(vms.len());
     for vm in vms {
-        let icon = gtk::Image::from_icon_name("computer-symbolic");
+        let icon = gtk::Image::from_icon_name(if vm.is_macos() {
+            "computer-apple-ipad-symbolic"
+        } else {
+            "computer-symbolic"
+        });
         icon.set_pixel_size(32);
         let btn = gtk::Button::from_icon_name("media-playback-start-symbolic");
         btn.add_css_class("flat");
@@ -204,11 +219,7 @@ fn build_list(lib: &Library) -> gtk::Widget {
             }
         });
         let (lib_act, vm_act) = (lib.clone(), vm.clone());
-        row.connect_activated(move |_| {
-            if let (Some(nav), Some(toast)) = (lib_act.nav.upgrade(), lib_act.toast.upgrade()) {
-                nav.push(&crate::vm_page::build(&lib_act.paths, &vm_act, &toast));
-            }
-        });
+        row.connect_activated(move |_| open_vm(&lib_act, &vm_act));
         new_rows.push(vm_row);
         list.append(&row);
     }
