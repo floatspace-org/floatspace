@@ -126,7 +126,7 @@ pub fn udmabuf_usable(image: &str) -> Option<bool> {
 
 pub fn install_udmabuf_rule() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let path = dir.path().join("winfloat_udmabuf.cil");
+    let path = dir.path().join("floatspace_udmabuf.cil");
     fs::write(&path, UDMABUF_CIL)?;
     let mut cmd = Command::new("pkexec");
     let out = cmd.args(["semodule", "-i"]).arg(&path).output()?;

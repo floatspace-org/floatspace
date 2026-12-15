@@ -6,7 +6,7 @@ use std::{
     path::PathBuf,
     rc::Rc,
 };
-use winfloat_core::{paths::Paths, vm::VmConfig};
+use floatspace_core::{paths::Paths, vm::VmConfig};
 
 fn toplevel(win: &glib::WeakRef<adw::ApplicationWindow>) -> Option<gdk::Toplevel> {
     win.upgrade()

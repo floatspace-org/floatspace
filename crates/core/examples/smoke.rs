@@ -1,10 +1,10 @@
 use anyhow::Result;
-use winfloat_core::paths::Paths;
-use winfloat_core::session::{force_off, start, state, VmState, LOCAL_IMAGE};
-use winfloat_core::vm::{GraphicsMode, VmConfig};
+use floatspace_core::paths::Paths;
+use floatspace_core::session::{force_off, start, state, VmState, LOCAL_IMAGE};
+use floatspace_core::vm::{GraphicsMode, VmConfig};
 
 fn main() -> Result<()> {
-    let paths = Paths::with_root("/tmp/claude-1000/winfloat-smoke");
+    let paths = Paths::with_root("/tmp/claude-1000/floatspace-smoke");
     let mut vm = VmConfig::new("smoke", "none", None);
     vm.graphics = GraphicsMode::Basic;
     vm.tpm = false;

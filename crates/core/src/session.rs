@@ -15,11 +15,11 @@ use crate::spec::write_spec;
 use crate::vm::VmConfig;
 
 /// Temporary local runtime image until the runtime manager exists.
-pub const LOCAL_IMAGE: &str = "localhost/winfloat-runtime:0.1.0-latest";
-pub const LABEL: &str = "winfloat.vm";
+pub const LOCAL_IMAGE: &str = "localhost/floatspace-runtime:0.1.0-latest";
+pub const LABEL: &str = "floatspace.vm";
 
 pub fn container_name(uuid: Uuid) -> String {
-    format!("winfloat-vm-{uuid}")
+    format!("floatspace-vm-{uuid}")
 }
 
 pub fn import_media(paths: &Paths, src: &Path) -> Result<PathBuf> {
@@ -213,7 +213,7 @@ mod tests {
         vm.uuid = Uuid::parse_str("11111111-2222-3333-4444-555555555555").unwrap();
         #[rustfmt::skip]
         let expected = [
-            "run", "-d", "--name", "winfloat-vm-11111111-2222-3333-4444-555555555555", "--label", "winfloat.vm=11111111-2222-3333-4444-555555555555", "--userns=keep-id", "--group-add", "keep-groups",
+            "run", "-d", "--name", "floatspace-vm-11111111-2222-3333-4444-555555555555", "--label", "floatspace.vm=11111111-2222-3333-4444-555555555555", "--userns=keep-id", "--group-add", "keep-groups",
             "--cap-drop=all", "--security-opt", "no-new-privileges", "--stop-timeout", "200", "--device", "/dev/kvm", "--device", "/dev/dri/renderD128", "--device", "/dev/udmabuf",
             "-v", "/vms/u:/vm:Z", "-v", "/run/u:/run/rt:Z", "-v", "/data/media/win11.iso:/media/0:ro,z",
             LOCAL_IMAGE, "run", "--vm", "/vm/vm.json",

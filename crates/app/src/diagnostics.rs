@@ -1,6 +1,6 @@
 use adw::prelude::*;
 use std::rc::Rc;
-use winfloat_core::{host, host::Check, session};
+use floatspace_core::{host, host::Check, session};
 
 fn row(title: &str, subtitle: &str) -> adw::ActionRow {
     adw::ActionRow::builder()
@@ -39,7 +39,7 @@ pub(crate) fn show_error(
 }
 
 pub fn fix_dialog(parent: &impl IsA<gtk::Widget>, on_done: impl Fn(bool) + 'static) {
-    let body = "SELinux blocks containers from /dev/udmabuf. Installs a one-line SELinux module \"winfloat_udmabuf\" for the whole system (only containers explicitly given the device can use it) and asks for your password.\n\nUndo with: sudo semodule -r winfloat_udmabuf";
+    let body = "SELinux blocks containers from /dev/udmabuf. Installs a one-line SELinux module \"floatspace_udmabuf\" for the whole system (only containers explicitly given the device can use it) and asks for your password.\n\nUndo with: sudo semodule -r floatspace_udmabuf";
     let d = adw::AlertDialog::new(Some("Allow GPU buffer sharing?"), Some(body));
     d.add_responses(&[("cancel", "Cancel"), ("install", "Install")]);
     d.set_response_appearance("install", adw::ResponseAppearance::Suggested);

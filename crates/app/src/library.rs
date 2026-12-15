@@ -2,7 +2,7 @@ use crate::vm_page::{os_label, run_vm_op, start_vm, state_label};
 use adw::prelude::*;
 use gtk::glib;
 use std::{cell::Cell, cell::RefCell, rc::Rc};
-use winfloat_core::{
+use floatspace_core::{
     paths::Paths,
     session::{self, VmState},
     vm::VmConfig,
@@ -41,7 +41,7 @@ pub fn build(
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
     toolbar.set_content(Some(&bin));
-    let page = adw::NavigationPage::new(&toolbar, "Winfloat");
+    let page = adw::NavigationPage::new(&toolbar, "Floatspace");
     let lib = Library {
         paths: paths.clone(),
         nav: nav.downgrade(),

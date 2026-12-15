@@ -1,6 +1,6 @@
 use adw::prelude::*;
 use gtk::gio;
-use winfloat_core::{paths::Paths, project::APP_ID};
+use floatspace_core::{paths::Paths, project::APP_ID};
 
 pub fn build(app: &adw::Application) {
     let paths = Paths::new().expect("cannot determine XDG directories");
@@ -10,7 +10,7 @@ pub fn build(app: &adw::Application) {
     let menu = gio::Menu::new();
     for item in [
         ("System Check", "win.system-check"),
-        ("About Winfloat", "win.about"),
+        ("About Floatspace", "win.about"),
     ] {
         let sec = gio::Menu::new();
         sec.append(Some(item.0), Some(item.1));
@@ -24,7 +24,7 @@ pub fn build(app: &adw::Application) {
     nav.add(&crate::library::build(&paths, &nav, &toast, &menu_btn));
     let win = adw::ApplicationWindow::builder()
         .application(app)
-        .title("Winfloat")
+        .title("Floatspace")
         .default_width(960)
         .default_height(640)
         .content(&toast)
@@ -38,11 +38,11 @@ pub fn build(app: &adw::Application) {
         gio::ActionEntry::builder("about")
             .activate(|w: &adw::ApplicationWindow, _, _| {
                 adw::AboutDialog::builder()
-                    .application_name("Winfloat")
+                    .application_name("Floatspace")
                     .application_icon(APP_ID)
                     .version(env!("CARGO_PKG_VERSION"))
                     .license_type(gtk::License::Gpl30)
-                    .developer_name("winfloat contributors")
+                    .developer_name("floatspace contributors")
                     .comments("Run Windows with GPU acceleration")
                     .build()
                     .present(Some(w));

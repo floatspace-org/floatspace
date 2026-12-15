@@ -1,7 +1,7 @@
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
 use adw::prelude::*;
-use winfloat_core::{
+use floatspace_core::{
     paths::Paths,
     settings::Settings,
     vm::{GraphicsMode, VmConfig},

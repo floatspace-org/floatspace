@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Usage: dev/cargo <cargo args>   — runs cargo inside the winfloat-dev container (nothing installed on the host).
-# The repo is mounted with :z (SELinux stays enforcing); the cargo registry lives in the volume "winfloat-cargo".
+# Usage: dev/cargo <cargo args>   — runs cargo inside the floatspace-dev container (nothing installed on the host).
+# The repo is mounted with :z (SELinux stays enforcing); the cargo registry lives in the volume "floatspace-cargo".
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
-img=localhost/winfloat-dev:f45
+img=localhost/floatspace-dev:f45
 podman image exists $img || podman build -t $img -f "$repo/dev/Containerfile" "$repo/dev"
 tty=(); [ -t 0 ] && tty=(-it)
 exec podman run --rm "${tty[@]}" --userns=keep-id --security-opt no-new-privileges --cap-drop=all \
-  -v "$repo:/src:z" -v winfloat-cargo:/cargo:U -w /src $img cargo "$@"
+  -v "$repo:/src:z" -v floatspace-cargo:/cargo:U -w /src $img cargo "$@"

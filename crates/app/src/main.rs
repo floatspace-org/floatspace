@@ -14,7 +14,7 @@ fn main() -> gtk::glib::ExitCode {
         std::env::set_var("GSK_RENDERER", "gl");
     }
     let app = adw::Application::builder()
-        .application_id(winfloat_core::project::APP_ID)
+        .application_id(floatspace_core::project::APP_ID)
         .build();
     app.connect_activate(window::build);
     app.run()

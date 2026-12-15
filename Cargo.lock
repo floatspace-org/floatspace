@@ -119,6 +119,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "floatspace"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "floatspace-core",
+ "gtk4",
+ "libadwaita",
+]
+
+[[package]]
+name = "floatspace-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "directories",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml 0.8.23",
+ "uuid",
+]
+
+[[package]]
 name = "futures-channel"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1002,29 +1025,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eed2df9f5f458664c87437f6758f0d93085b06433bf66b2b84c23c19f3d2012c"
 dependencies = [
  "windows-link 0.101.0",
-]
-
-[[package]]
-name = "winfloat"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "gtk4",
- "libadwaita",
- "winfloat-core",
-]
-
-[[package]]
-name = "winfloat-core"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "directories",
- "serde",
- "serde_json",
- "tempfile",
- "toml 0.8.23",
- "uuid",
 ]
 
 [[package]]

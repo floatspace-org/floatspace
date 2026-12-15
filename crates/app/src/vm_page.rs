@@ -2,9 +2,9 @@ use crate::diagnostics::{fix_dialog, show_error};
 use adw::prelude::*;
 use gtk::gio;
 use std::{cell::Cell, cell::RefCell, rc::Rc};
-use winfloat_core::session::{self, VmState, LOCAL_IMAGE};
-use winfloat_core::vm::{GraphicsMode, VmConfig};
-use winfloat_core::{guest_tools, host, paths::Paths};
+use floatspace_core::session::{self, VmState, LOCAL_IMAGE};
+use floatspace_core::vm::{GraphicsMode, VmConfig};
+use floatspace_core::{guest_tools, host, paths::Paths};
 
 pub(crate) fn state_label(s: VmState) -> &'static str {
     [

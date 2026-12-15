@@ -76,9 +76,9 @@ mod tests {
         let image = &parse_images(json).unwrap()[0];
         assert_eq!((image.id.as_str(), image.size), ("sha256:1", 42));
         assert_eq!((image.digest.as_str(), image.names.len()), ("sha256:d", 1));
-        let json = r#"[{"Id":"c1","Names":["winfloat-vm-x"],"State":"running","Labels":{"winfloat.vm":"x"}}]"#;
+        let json = r#"[{"Id":"c1","Names":["floatspace-vm-x"],"State":"running","Labels":{"floatspace.vm":"x"}}]"#;
         let container = &parse_containers(json).unwrap()[0];
         assert_eq!(container.state, "running");
-        assert_eq!(container.labels.as_ref().unwrap()["winfloat.vm"], "x");
+        assert_eq!(container.labels.as_ref().unwrap()["floatspace.vm"], "x");
     }
 }
