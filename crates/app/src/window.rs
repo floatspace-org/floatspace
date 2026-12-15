@@ -41,7 +41,7 @@ pub fn build(app: &adw::Application) {
                     .application_name("Floatspace")
                     .application_icon(APP_ID)
                     .version(env!("CARGO_PKG_VERSION"))
-                    .license_type(gtk::License::Gpl30)
+                    .license_type(gtk::License::Agpl30)
                     .developer_name("floatspace contributors")
                     .comments("Run Windows with GPU acceleration")
                     .build()
