@@ -20,8 +20,8 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
     | sh -s -- -y --default-toolchain none --no-modify-path
 
 # Our forks (branch floatspace/main): upstream + the D-Bus display fixes and headless dma-buf frame export.
-ARG REIMS_REV=bb028fd070eebfb16bd90923f43350e9c4ea60ef
-ARG QEMU_REV=3fdc0b80d17c5f2784ae0b94697fa9964ebb7ed2
+ARG REIMS_REV=551ef36b16c88a9331ec1d67ce6fd85b5c9e2432
+ARG QEMU_REV=2523741542fdc61dd23a0200a5616818cf21eef5
 
 # One step with persistent build caches (podman/buildah `--mount=type=cache`): the clones, the Rust toolchain,
 # cargo's registry and every build directory survive between builds, and a new pin only re-checks-out the files
