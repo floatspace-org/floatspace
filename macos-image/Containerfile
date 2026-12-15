@@ -23,47 +23,53 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
 ARG REIMS_REV=bb028fd070eebfb16bd90923f43350e9c4ea60ef
 ARG QEMU_REV=3fdc0b80d17c5f2784ae0b94697fa9964ebb7ed2
 
-WORKDIR /src/reims-vgpu
-
-RUN git init . \
-    && git remote add origin https://github.com/floatspace-org/reims-vgpu.git \
-    && (git fetch --depth 1 origin "${REIMS_REV}" || git fetch origin "${REIMS_REV}") \
-    && git checkout --detach FETCH_HEAD \
-    && git init vendor/qemu \
-    && git -C vendor/qemu remote add origin https://github.com/floatspace-org/qemu-reims-vgpu.git \
-    && (git -C vendor/qemu fetch --depth 1 origin "${QEMU_REV}" || git -C vendor/qemu fetch origin "${QEMU_REV}") \
-    && git -C vendor/qemu checkout --detach FETCH_HEAD \
-    && rustup toolchain install
-
-RUN CARGO_TARGET_DIR=/build/target cargo xtask dist --platform vulkan \
+# One step with persistent build caches (podman/buildah `--mount=type=cache`): the clones, the Rust toolchain,
+# cargo's registry and every build directory survive between builds, and a new pin only re-checks-out the files
+# that changed, so cargo and ninja rebuild incrementally (minutes, not half an hour). `buildah prune` clears them.
+RUN --mount=type=cache,id=floatspace-macos-src,target=/src \
+    --mount=type=cache,id=floatspace-macos-build,target=/build \
+    --mount=type=cache,id=floatspace-macos-rustup-home,target=/root/.rustup \
+    --mount=type=cache,id=floatspace-macos-registry,target=/root/.cargo/registry \
+    --mount=type=cache,id=floatspace-macos-git,target=/root/.cargo/git \
+    set -e \
+    && fetch() { \
+         [ -d "$1/.git" ] || git init -q "$1"; \
+         git -C "$1" remote remove origin 2>/dev/null || true; \
+         git -C "$1" remote add origin "$2"; \
+         git -C "$1" fetch -q --depth 1 origin "$3" || git -C "$1" fetch -q origin "$3"; \
+         git -C "$1" checkout -q --force --detach FETCH_HEAD; \
+       } \
+    && fetch /src/reims-vgpu https://github.com/floatspace-org/reims-vgpu.git "${REIMS_REV}" \
+    && fetch /src/reims-vgpu/vendor/qemu https://github.com/floatspace-org/qemu-reims-vgpu.git "${QEMU_REV}" \
+    && cd /src/reims-vgpu \
+    && rustup toolchain install \
+    && CARGO_TARGET_DIR=/build/target cargo xtask dist --platform vulkan \
     && test -f /build/target/dist-vulkan/lib/pkgconfig/reims-vgpu.pc \
-    && test -x /build/target/dist-vulkan/bin/reims-vgpu-compile
-
-RUN mkdir -p /build/qemu \
-    && cd /build/qemu \
-    && PKG_CONFIG_PATH=/build/target/dist-vulkan/lib/pkgconfig \
-       /src/reims-vgpu/vendor/qemu/configure \
-         --prefix=/opt/reims/qemu \
-         --target-list=x86_64-softmmu \
-         --enable-kvm --disable-sdl --disable-gtk \
-         --enable-dbus-display --enable-opengl \
-         --enable-slirp --enable-libusb --disable-spice --enable-gnutls \
-         --disable-vnc-jpeg \
-         --enable-reims-vgpu --disable-docs --disable-tests --disable-werror \
+    && test -x /build/target/dist-vulkan/bin/reims-vgpu-compile \
+    && { [ -f /build/qemu/build.ninja ] || { mkdir -p /build/qemu && cd /build/qemu \
+         && PKG_CONFIG_PATH=/build/target/dist-vulkan/lib/pkgconfig \
+            /src/reims-vgpu/vendor/qemu/configure \
+              --prefix=/opt/reims/qemu \
+              --target-list=x86_64-softmmu \
+              --enable-kvm --disable-sdl --disable-gtk \
+              --enable-dbus-display --enable-opengl \
+              --enable-slirp --enable-libusb --disable-spice --enable-gnutls \
+              --disable-vnc-jpeg \
+              --enable-reims-vgpu --disable-docs --disable-tests --disable-werror; }; } \
+    && rm -f /build/qemu/qemu-system-x86_64 \
     && ninja -C /build/qemu -j6 \
-    && DESTDIR=/stage ninja -C /build/qemu install >/dev/null \
+    && rm -rf /stage && DESTDIR=/stage ninja -C /build/qemu install >/dev/null \
     && cp /build/target/dist-vulkan/bin/reims-vgpu-compile /stage/opt/reims/qemu/bin/ \
     && /stage/opt/reims/qemu/bin/qemu-system-x86_64 -device help | grep -q '"reims-graphics-pci"' \
     && rm -rf /stage/opt/reims/qemu/include /stage/opt/reims/qemu/lib/pkgconfig \
-    && find /stage/opt/reims/qemu -name '*.a' -delete
-
-RUN CARGO_TARGET_DIR=/build/ctl-target CARGO_INSTALL_ROOT=/stage/opt/reims \
+    && find /stage/opt/reims/qemu -name '*.a' -delete \
+    && cd /src/reims-vgpu \
+    && CARGO_TARGET_DIR=/build/ctl-target CARGO_INSTALL_ROOT=/stage/opt/reims \
        cargo install --locked --force --quiet --path crates/reims-ctl \
     && UTIL_REV="$(sed -n 's/^pub const REV: &str = "\([0-9a-f]*\)";$/\1/p' crates/reims-ctl/src/reims_util.rs)" \
     && test -n "${UTIL_REV}" \
     && CARGO_TARGET_DIR=/build/util-target CARGO_INSTALL_ROOT=/stage/opt/reims \
-       cargo install --locked --quiet --git https://github.com/steelbrain/reims-util --rev "${UTIL_REV}" reims-util
-
+       cargo install --locked --force --quiet --git https://github.com/steelbrain/reims-util --rev "${UTIL_REV}" reims-util
 
 FROM registry.fedoraproject.org/fedora:45
 
