@@ -76,6 +76,19 @@ pub fn podman_run_args(
     a
 }
 
+/// Development override for macOS VMs: `FLOATSPACE_MACOS_DEV_QEMU=<dir>` (a QEMU install tree from
+/// `manager/dev/fork-broker`'s `stage`) is mounted over the image's `/opt/reims/qemu`.
+fn dev_qemu() -> Option<PathBuf> {
+    let dir = PathBuf::from(std::env::var_os("FLOATSPACE_MACOS_DEV_QEMU")?);
+    if dir.join("bin/qemu-system-x86_64").is_file() {
+        eprintln!("macOS VM uses the development QEMU from {}", dir.display());
+        Some(dir)
+    } else {
+        eprintln!("FLOATSPACE_MACOS_DEV_QEMU={} has no bin/qemu-system-x86_64; using the image's", dir.display());
+        None
+    }
+}
+
 pub fn macos_podman_run_args(
     vm: &VmConfig,
     reims_home: &Path,
@@ -83,6 +96,7 @@ pub fn macos_podman_run_args(
     image: &str,
     udmabuf: bool,
     render_node: &str,
+    dev_qemu: Option<&Path>,
 ) -> Vec<String> {
     let name = container_name(vm.uuid);
     let label = format!("{LABEL}={}", vm.uuid);
@@ -111,6 +125,10 @@ pub fn macos_podman_run_args(
         add(&mut a, &["--device", "/dev/udmabuf"]);
     }
     add(&mut a, &["-v", &data_mount, "-v", &run_mount]);
+    if let Some(dir) = dev_qemu {
+        // Development: QEMU + reims-vgpu from the fork broker's `stage` instead of the image's.
+        add(&mut a, &["-v", &format!("{}:/opt/reims/qemu:ro,z", dir.display())]);
+    }
     add(&mut a, &["-e", "HOME=/data", "-e", "XDG_DATA_HOME=/data"]);
     add(
         &mut a,
@@ -233,6 +251,7 @@ fn start_macos(paths: &Paths, vm: &VmConfig, render_node: &str) -> Result<()> {
         crate::macos::IMAGE,
         Path::new("/dev/udmabuf").exists(),
         render_node,
+        dev_qemu().as_deref(),
     );
     podman(&args.iter().map(String::as_str).collect::<Vec<_>>())?;
     wait_qmp_ready(paths, vm)
@@ -364,6 +383,7 @@ mod tests {
             crate::macos::IMAGE,
             true,
             "/dev/dri/renderD128",
+            None,
         );
         assert_eq!(
             args[0..4],
@@ -400,8 +420,10 @@ mod tests {
             "img",
             false,
             "/dev/dri/renderD128",
+            Some(Path::new("/stage/qemu")),
         );
         assert!(!off.iter().any(|a| a == "/dev/udmabuf"));
+        assert!(off.iter().any(|a| a == "/stage/qemu:/opt/reims/qemu:ro,z"));
 
         assert_eq!(
             macos_shutdown_args(&vm),

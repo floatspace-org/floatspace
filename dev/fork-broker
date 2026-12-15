@@ -11,6 +11,9 @@ Lives outside the agents' writable folders on purpose: only these fixed commands
   header                     cargo xtask header   (regenerates reims_vgpu.h, if the xtask has it)
   dist                       cargo xtask dist --platform vulkan  (the C library QEMU links)
   qemu                       configure (once) + ninja qemu-system-x86_64 against the last `dist`
+  stage                      dist + qemu (relinked) + install into ~/.local/share/floatspace/dev/reims-qemu, a
+                             QEMU tree the manager mounts over the macOS image's /opt/reims/qemu when started with
+                             FLOATSPACE_MACOS_DEV_QEMU=<that dir> (incremental dev loop instead of an image build)
 All in localhost/floatspace-forks-dev (forks/dev/Containerfile); target/build dirs in podman volumes; 3 GB memory
 cap, one build at a time across all brokers.
 """
@@ -33,8 +36,21 @@ QEMU_CONFIGURE = (
 )
 
 
-def run(shell_cmd, timeout=3600):
-    args = ["podman", "run", "--rm", "--memory", os.environ.get("DEV_MEMORY", "3g"),
+STAGE = Path.home() / ".local/share/floatspace/dev/reims-qemu"
+STAGE_CMD = (
+    "cargo xtask dist --platform vulkan && rm -f /build/qemu/qemu-system-x86_64 && " + QEMU_CONFIGURE + " && "
+    "rm -rf /tmp/st && DESTDIR=/tmp/st ninja -C /build/qemu install >/dev/null && "
+    "cp /build/target/dist-vulkan/bin/reims-vgpu-compile /tmp/st/opt/reims/qemu/bin/ && "
+    "rm -rf /tmp/st/opt/reims/qemu/include /tmp/st/opt/reims/qemu/lib/pkgconfig && "
+    "find /tmp/st/opt/reims/qemu -name '*.a' -delete && "
+    "/tmp/st/opt/reims/qemu/bin/qemu-system-x86_64 -device help | grep -q '\"reims-graphics-pci\"' && "
+    "find /out -mindepth 1 -delete && cp -a /tmp/st/opt/reims/qemu/. /out/ && "
+    "echo staged: && ls /out/bin"
+)
+
+
+def run(shell_cmd, timeout=3600, extra=()):
+    args = ["podman", "run", "--rm", "--memory", os.environ.get("DEV_MEMORY", "3g"), *extra,
             "--cap-drop=all", "--security-opt", "no-new-privileges",
             "-v", f"{forks / 'reims-vgpu'}:/src/reims-vgpu:z",
             "-v", f"{forks / 'qemu-reims-vgpu'}:/src/reims-vgpu/vendor/qemu:z",
@@ -65,6 +81,9 @@ def handle(a):
         return run("cargo xtask dist --platform vulkan")
     if cmd == "qemu" and not a:
         return run(QEMU_CONFIGURE)
+    if cmd == "stage" and not a:
+        STAGE.mkdir(parents=True, exist_ok=True)
+        return run(STAGE_CMD, extra=("-v", f"{STAGE}:/out:z"))
     return "unknown or malformed command; see manager/dev/fork-broker docstring"
 
 
