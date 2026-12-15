@@ -19,7 +19,7 @@ Only these fixed commands run — no shell, arguments validated:
   stop                                   remove the preview container
 The app runs with HOME=/src/dev/demo/home (demo data, gitignored), GSK_RENDERER=cairo, no podman/KVM inside.
 """
-import os, re, shlex, subprocess, sys, time
+import fcntl, os, re, shlex, subprocess, sys, time
 from pathlib import Path
 
 repo = Path(sys.argv[1]).resolve()
@@ -86,8 +86,8 @@ time.sleep(0.1)
 SWAY = "export XDG_RUNTIME_DIR=/tmp/xdg; exec swaymsg -s \"$(ls /tmp/xdg/sway-ipc.*.sock)\" \"$@\""
 
 
-def sh(args, timeout=60):
-    p = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+def sh(args, timeout=60, env=None):
+    p = subprocess.run(args, capture_output=True, text=True, timeout=timeout, env=env)
     return p.returncode, (p.stdout + p.stderr)
 
 
@@ -96,7 +96,12 @@ def tail(text, n=150):
 
 
 def cargo(*args):
-    rc, out = sh([str(repo / "dev" / "cargo"), *args], timeout=1800)
+    # One build at a time across all brokers: two capped builds + a running VM would not fit in host RAM.
+    with open(os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "floatspace-build.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        # Always the broker's own dev/cargo (runs on the host): never a copy from the agent's worktree.
+        rc, out = sh([str(Path(__file__).resolve().parent / "cargo"), *args], timeout=1800,
+                     env={**os.environ, "FLOATSPACE_REPO": str(repo)})
     return f"exit {rc}\n" + tail(out)
 
 

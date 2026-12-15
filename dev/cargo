@@ -2,7 +2,7 @@
 # Usage: dev/cargo <cargo args>   — runs cargo inside the floatspace-dev container (nothing installed on the host).
 # The repo is mounted with :z (SELinux stays enforcing); the cargo registry lives in the volume "floatspace-cargo".
 set -euo pipefail
-repo=$(cd "$(dirname "$0")/.." && pwd)
+repo=${FLOATSPACE_REPO:-$(cd "$(dirname "$0")/.." && pwd)}  # the broker sets FLOATSPACE_REPO to a worktree
 img=localhost/floatspace-dev:f45
 podman image exists $img || podman build --memory 2g -t $img -f "$repo/dev/Containerfile" "$repo/dev"
 tty=(); [ -t 0 ] && tty=(-it)
