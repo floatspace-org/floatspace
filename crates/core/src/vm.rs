@@ -74,6 +74,11 @@ impl VmConfig {
         }
     }
 
+    /// macOS guest (reims-vgpu, `crate::macos`): `session` start/state/shutdown/force_off dispatch on it.
+    pub fn is_macos(&self) -> bool {
+        self.os.starts_with("macos")
+    }
+
     pub fn save(&self, paths: &Paths) -> Result<()> {
         let json = serde_json::to_vec_pretty(self)?;
         write_atomic(&paths.vm_dir(self.uuid).join(CONFIG), &json)

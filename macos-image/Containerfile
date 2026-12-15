@@ -1,0 +1,91 @@
+FROM registry.fedoraproject.org/fedora:45 AS builder
+
+RUN dnf install -y --setopt=install_weak_deps=False \
+    gcc gcc-c++ make git curl ca-certificates pkgconf-pkg-config python3 ninja-build \
+    flex bison bzip2 cmake binutils clang glib2-devel pixman-devel libslirp-devel \
+    zlib-devel libfdt-devel pipewire-devel pulseaudio-libs-devel alsa-lib-devel libusb1-devel \
+    spice-server-devel gnutls-devel vulkan-loader \
+    libX11-devel libXext-devel libXrandr-devel libXcursor-devel libXi-devel libXfixes-devel \
+    libXScrnSaver-devel libXtst-devel libxkbcommon-devel wayland-devel libdecor-devel \
+    libglvnd-devel libepoxy-devel libdrm-devel mesa-libgbm-devel dbus-devel systemd-devel gtk3-devel \
+    && dnf clean all
+
+ENV CARGO_HOME=/root/.cargo \
+    RUSTUP_HOME=/root/.rustup \
+    PATH=/root/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    CARGO_BUILD_JOBS=6 \
+    MAKEFLAGS=-j6
+
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+    | sh -s -- -y --default-toolchain none --no-modify-path
+
+ARG REIMS_REV=35ae0d81e4ed4563c852cbee201f7913cca32817
+ARG QEMU_REV=31d53121f2af24c299b76824645953e4934aa98b
+
+WORKDIR /src/reims-vgpu
+
+RUN git init . \
+    && git remote add origin https://github.com/steelbrain/reims-vgpu.git \
+    && (git fetch --depth 1 origin "${REIMS_REV}" || git fetch origin "${REIMS_REV}") \
+    && git checkout --detach FETCH_HEAD \
+    && git init vendor/qemu \
+    && git -C vendor/qemu remote add origin https://github.com/steelbrain/qemu-reims-vgpu.git \
+    && (git -C vendor/qemu fetch --depth 1 origin "${QEMU_REV}" || git -C vendor/qemu fetch origin "${QEMU_REV}") \
+    && git -C vendor/qemu checkout --detach FETCH_HEAD \
+    && rustup toolchain install
+
+RUN CARGO_TARGET_DIR=/build/target cargo xtask dist --platform vulkan \
+    && test -f /build/target/dist-vulkan/lib/pkgconfig/reims-vgpu.pc \
+    && test -x /build/target/dist-vulkan/bin/reims-vgpu-compile
+
+# Floatspace: our D-Bus display fixes (late viewers, auth from a container, disconnects, 60 Hz refresh); after the library so a patch change rebuilds only QEMU.
+COPY patches/qemu /patches
+RUN git -C vendor/qemu -c user.name=floatspace -c user.email=noreply@floatspace.invalid am /patches/*.patch
+
+RUN mkdir -p /build/qemu \
+    && cd /build/qemu \
+    && PKG_CONFIG_PATH=/build/target/dist-vulkan/lib/pkgconfig \
+       /src/reims-vgpu/vendor/qemu/configure \
+         --prefix=/opt/reims/qemu \
+         --target-list=x86_64-softmmu \
+         --enable-kvm --disable-sdl --disable-gtk \
+         --enable-dbus-display --enable-opengl \
+         --enable-slirp --enable-libusb --disable-spice --enable-gnutls \
+         --disable-vnc-jpeg \
+         --enable-reims-vgpu --disable-docs --disable-tests --disable-werror \
+    && ninja -C /build/qemu -j6 \
+    && DESTDIR=/stage ninja -C /build/qemu install >/dev/null \
+    && cp /build/target/dist-vulkan/bin/reims-vgpu-compile /stage/opt/reims/qemu/bin/ \
+    && /stage/opt/reims/qemu/bin/qemu-system-x86_64 -device help | grep -q '"reims-graphics-pci"' \
+    && rm -rf /stage/opt/reims/qemu/include /stage/opt/reims/qemu/lib/pkgconfig \
+    && find /stage/opt/reims/qemu -name '*.a' -delete
+
+RUN CARGO_TARGET_DIR=/build/ctl-target CARGO_INSTALL_ROOT=/stage/opt/reims \
+       cargo install --locked --force --quiet --path crates/reims-ctl \
+    && UTIL_REV="$(sed -n 's/^pub const REV: &str = "\([0-9a-f]*\)";$/\1/p' crates/reims-ctl/src/reims_util.rs)" \
+    && test -n "${UTIL_REV}" \
+    && CARGO_TARGET_DIR=/build/util-target CARGO_INSTALL_ROOT=/stage/opt/reims \
+       cargo install --locked --quiet --git https://github.com/steelbrain/reims-util --rev "${UTIL_REV}" reims-util
+
+
+FROM registry.fedoraproject.org/fedora:45
+
+RUN dnf install -y --setopt=install_weak_deps=False \
+    ca-certificates \
+    mesa-vulkan-drivers vulkan-loader \
+    libwayland-client libwayland-cursor libwayland-egl libxkbcommon libdecor \
+    libdrm mesa-libgbm libglvnd-egl libglvnd-opengl mesa-libEGL mesa-dri-drivers libepoxy dbus-libs dbus-daemon systemd-libs \
+    glib2 pixman libslirp libfdt pipewire-libs pulseaudio-libs alsa-lib \
+    libusb1 libcacard gnutls libatomic \
+    && dnf clean all \
+    && mkdir -p /data && chmod 0777 /data
+
+COPY --from=builder /stage/opt/reims /opt/reims
+
+ENV HOME=/data \
+    XDG_DATA_HOME=/data \
+    XDG_CONFIG_HOME=/data/config \
+    XDG_CACHE_HOME=/data/cache \
+    PATH=/opt/reims/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+ENTRYPOINT ["reims-ctl"]

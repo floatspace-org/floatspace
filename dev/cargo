@@ -4,7 +4,8 @@
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 img=localhost/floatspace-dev:f45
-podman image exists $img || podman build -t $img -f "$repo/dev/Containerfile" "$repo/dev"
+podman image exists $img || podman build --memory 2g -t $img -f "$repo/dev/Containerfile" "$repo/dev"
 tty=(); [ -t 0 ] && tty=(-it)
-exec podman run --rm "${tty[@]}" --userns=keep-id --security-opt no-new-privileges --cap-drop=all \
+# Memory cap: a build next to a running VM must never make the host OOM killer pick QEMU.
+exec podman run --rm "${tty[@]}" --memory "${DEV_MEMORY:-3g}" -e CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" --userns=keep-id --security-opt no-new-privileges --cap-drop=all \
   -v "$repo:/src:z" -v floatspace-cargo:/cargo:U -w /src $img cargo "$@"

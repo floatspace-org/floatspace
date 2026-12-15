@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""Headless preview broker for sandboxed agents (they cannot run podman themselves).
+
+Usage (by the orchestrator, outside any sandbox):  dev/headless-broker <repo-or-worktree>
+Agents talk to it with dev/hl (writes requests into <repo>/dev/.broker/, waits for the answer).
+
+Only these fixed commands run — no shell, arguments validated:
+  build | test | clippy | fmt            dev/cargo build / test / clippy --all-targets -- -D warnings / fmt --check
+  start                                  (re)start the app on a headless Sway (1600x1000) in the dev container
+  restart                                build, then start
+  shot NAME                              screenshot -> dev/.broker/NAME.png
+  click X Y [left|right|middle]          click at output pixel X,Y
+  move X Y                               move the pointer
+  scroll X Y DY                          wheel at X,Y: DY notches (negative = up)
+  type TEXT...                           type text
+  key SPEC                               key combo, e.g. Return, Escape, Tab, ctrl+q, ctrl+shift+n
+  size WxH                               output size
+  log                                    tail of the app's stdout/stderr
+  stop                                   remove the preview container
+The app runs with HOME=/src/dev/demo/home (demo data, gitignored), GSK_RENDERER=cairo, no podman/KVM inside.
+"""
+import os, re, shlex, subprocess, sys, time
+from pathlib import Path
+
+repo = Path(sys.argv[1]).resolve()
+box = repo / "dev" / ".broker"
+box.mkdir(parents=True, exist_ok=True)
+img = "localhost/floatspace-dev:f45"
+name = "floatspace-hl-" + re.sub(r"[^a-z0-9-]", "-", repo.name.lower())
+XDG = "/tmp/xdg"
+INIT = r"""
+mkdir -p -m700 /tmp/xdg /src/dev/demo/home
+export XDG_RUNTIME_DIR=/tmp/xdg WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 WLR_HEADLESS_OUTPUTS=1
+dbus-daemon --session --address=unix:path=/tmp/xdg/bus --fork --nopidfile
+printf 'output HEADLESS-1 resolution 1600x1000 bg #3c3c3c solid_color\ndefault_border none\nfocus_follows_mouse no\nexec wayvnc 127.0.0.1 5900 > /tmp/wayvnc.log 2>&1\n' > /tmp/sway.conf
+cp /usr/bin/sway /tmp/sway  # plain copy: drops its file capability (cap_sys_nice), which no-new-privileges refuses to exec
+exec /tmp/sway -c /tmp/sway.conf
+"""
+APP = ("echo $$ > /tmp/app.pid; cd /src; exec env WAYLAND_DISPLAY=wayland-1 GDK_BACKEND=wayland GSK_RENDERER=cairo "
+       "XDG_RUNTIME_DIR=/tmp/xdg DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/xdg/bus HOME=/src/dev/demo/home "
+       "RUST_BACKTRACE=1 /src/target/debug/floatspace > /tmp/app.log 2>&1")
+# Input goes through wayvnc: its virtual pointer + keyboard stay plugged in, so GTK keeps a stable seat and keymap
+# (per-call wtype/swaymsg devices made GTK drop its pointer and read keys with a stale keymap). Minimal RFB client:
+VNC = r'''
+import socket, struct, sys, time
+NAMED = {"Return": 0xff0d, "Escape": 0xff1b, "Tab": 0xff09, "BackSpace": 0xff08, "Delete": 0xffff, "Home": 0xff50,
+         "End": 0xff57, "Left": 0xff51, "Up": 0xff52, "Right": 0xff53, "Down": 0xff54, "Page_Up": 0xff55,
+         "Page_Down": 0xff56, "space": 0x20, "ctrl": 0xffe3, "shift": 0xffe1, "alt": 0xffe9, "super": 0xffeb,
+         "logo": 0xffeb, **{f"F{i}": 0xffbd + i for i in range(1, 13)}}
+def sym(c):
+    if c == "\n": return 0xff0d
+    if c == "\t": return 0xff09
+    o = ord(c)
+    return o if 0x20 <= o <= 0x7e or 0xa0 <= o <= 0xff else 0x01000000 + o
+s = socket.create_connection(("127.0.0.1", 5900), timeout=5)
+def rx(n):
+    b = b""
+    while len(b) < n: b += s.recv(n - len(b))
+    return b
+rx(12); s.sendall(b"RFB 003.008\n"); n = rx(1)[0]; types = rx(n)
+if 1 not in types: sys.exit(f"wayvnc wants auth {list(types)}")
+s.sendall(b"\x01"); rx(4); s.sendall(b"\x01"); hdr = rx(24); rx(struct.unpack(">I", hdr[20:24])[0])
+def ptr(mask, x, y): s.sendall(struct.pack(">BBHH", 5, mask, x, y)); time.sleep(0.02)
+def key(k, down): s.sendall(struct.pack(">BBxxI", 4, 1 if down else 0, k)); time.sleep(0.012)
+cmd, a = sys.argv[1], sys.argv[2:]
+if cmd == "move": ptr(0, int(a[0]), int(a[1]))
+elif cmd == "click":
+    m = {"left": 1, "middle": 2, "right": 4}[a[2]]
+    ptr(0, int(a[0]), int(a[1])); time.sleep(0.05); ptr(m, int(a[0]), int(a[1])); ptr(0, int(a[0]), int(a[1]))
+elif cmd == "scroll":
+    x, y, d = int(a[0]), int(a[1]), int(a[2]); ptr(0, x, y)
+    for _ in range(min(abs(d), 50)): ptr(8 if d < 0 else 16, x, y); ptr(0, x, y)
+elif cmd == "type":
+    for c in a[0]:
+        k = sym(c); up = c.isupper() or c in '~!@#$%^&*()_+{}|:"<>?'
+        if up: key(0xffe1, True)
+        key(k, True); key(k, False)
+        if up: key(0xffe1, False)
+elif cmd == "key":
+    parts = a[0].split("+"); ks = [NAMED.get(p) or (ord(p) if len(p) == 1 else None) for p in parts]
+    if None in ks: sys.exit("unknown key in " + a[0])
+    for k in ks: key(k, True)
+    for k in reversed(ks): key(k, False)
+time.sleep(0.1)
+'''
+SWAY = "export XDG_RUNTIME_DIR=/tmp/xdg; exec swaymsg -s \"$(ls /tmp/xdg/sway-ipc.*.sock)\" \"$@\""
+
+
+def sh(args, timeout=60):
+    p = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+    return p.returncode, (p.stdout + p.stderr)
+
+
+def tail(text, n=150):
+    return "\n".join(text.splitlines()[-n:])
+
+
+def cargo(*args):
+    rc, out = sh([str(repo / "dev" / "cargo"), *args], timeout=1800)
+    return f"exit {rc}\n" + tail(out)
+
+
+def ex(*args, timeout=60):
+    return sh(["podman", "exec", name, *args], timeout)
+
+
+def vnc(*args):
+    rc, out = ex("python3", "-c", VNC, *args)
+    return out or "ok"
+
+
+def swaymsg(*args):
+    return ex("sh", "-c", SWAY, "_", *args)
+
+
+def ensure():
+    rc, out = sh(["podman", "inspect", "-f", "{{.State.Running}}", name])
+    if out.strip() == "true":
+        return
+    sh(["podman", "rm", "-f", name])
+    rc, out = sh(["podman", "run", "-d", "--name", name, "--memory", "2g", "--userns=keep-id",
+                  "--cap-drop=all", "--security-opt", "no-new-privileges",
+                  "-v", f"{repo}:/src:z", "-w", "/src", img, "sh", "-c", INIT])
+    if rc:
+        raise RuntimeError("preview container failed: " + out)
+    for _ in range(50):
+        if (ex("sh", "-c", "ls /tmp/xdg/wayland-1 /tmp/xdg/sway-ipc.*.sock")[0] == 0 and
+                ex("python3", "-c", "import socket; socket.create_connection(('127.0.0.1', 5900), 1)")[0] == 0):
+            return
+        time.sleep(0.2)
+    raise RuntimeError("sway did not come up: " + sh(["podman", "logs", name])[1][-2000:])
+
+
+def start():
+    ensure()
+    ex("sh", "-c", "[ -f /tmp/app.pid ] && kill $(cat /tmp/app.pid) 2>/dev/null; rm -f /tmp/app.pid; true")
+    if not (repo / "target/debug/floatspace").exists():
+        return "no target/debug/floatspace: run build first"
+    sh(["podman", "exec", "-d", name, "sh", "-c", APP])
+    time.sleep(3)
+    return "started\n" + tail(ex("cat", "/tmp/app.log")[1], 40)
+
+
+INT = re.compile(r"-?\d{1,5}$")
+WORD = re.compile(r"[A-Za-z0-9_]{1,32}$")
+
+
+def handle(argv):
+    cmd, a = argv[0], argv[1:]
+    if cmd in ("build", "test", "clippy", "fmt") and not a:
+        return cargo(*{"build": ["build"], "test": ["test"], "fmt": ["fmt", "--check"],
+                       "clippy": ["clippy", "--all-targets", "--", "-D", "warnings"]}[cmd])
+    if cmd == "start" and not a:
+        return start()
+    if cmd == "restart" and not a:
+        out = cargo("build")
+        return out + "\n" + (start() if out.startswith("exit 0") else "build failed: app not restarted")
+    if cmd == "stop" and not a:
+        return sh(["podman", "rm", "-f", name])[1]
+    if cmd == "log" and not a:
+        return tail(ex("cat", "/tmp/app.log")[1])
+    ensure()
+    if cmd == "shot" and len(a) == 1 and WORD.match(a[0]):
+        rc, out = ex("sh", "-c", "XDG_RUNTIME_DIR=/tmp/xdg WAYLAND_DISPLAY=wayland-1 grim \"$1\"", "_",
+                     f"/src/dev/.broker/{a[0]}.png")
+        return out or f"dev/.broker/{a[0]}.png"
+    if cmd in ("click", "move") and len(a) in (2, 3) and all(INT.match(x) for x in a[:2]):
+        b = a[2] if len(a) == 3 else "left"
+        if b not in ("left", "right", "middle"):
+            return "bad button"
+        return vnc(cmd, a[0], a[1], b)
+    if cmd == "scroll" and len(a) == 3 and all(INT.match(x) for x in a):
+        return vnc("scroll", *a)
+    if cmd == "type" and a:
+        return vnc("type", " ".join(a))
+    if cmd == "key" and len(a) == 1:
+        if not all(WORD.match(p) for p in a[0].split("+")):
+            return "bad key spec"
+        return vnc("key", a[0])
+    if cmd == "size" and len(a) == 1 and re.match(r"\d{3,4}x\d{3,4}$", a[0]):
+        return swaymsg("output", "HEADLESS-1", "resolution", a[0])[1] or "ok"
+    return "unknown or malformed command; see dev/headless-broker docstring"
+
+
+print(f"broker for {repo} (container {name}), box {box}", flush=True)
+while True:
+    for req in sorted(box.glob("*.req")):
+        try:
+            argv = shlex.split(req.read_text().strip())
+            req.unlink()
+            print("<<", argv, flush=True)
+            out = handle(argv) if argv else "empty request"
+        except Exception as e:  # keep serving
+            out = f"broker error: {e}"
+        tmp = req.with_suffix(".tmp")
+        tmp.write_text(out + "\n")
+        tmp.rename(req.with_suffix(".out"))
+    time.sleep(0.3)

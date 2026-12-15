@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Usage: dev/hl <command> [args]  — ask the headless preview broker (dev/headless-broker, run by the orchestrator)
+# to build / run / screenshot / click the app. Commands: see dev/headless-broker. Screenshots land in dev/.broker/.
+set -euo pipefail
+box="$(cd "$(dirname "$0")" && pwd)/.broker"
+mkdir -p "$box"
+id="$(date +%s%N)-$$"
+printf '%q ' "$@" > "$box/$id.tmpreq" && mv "$box/$id.tmpreq" "$box/$id.req"
+for _ in $(seq 7200); do  # up to 30 min (builds)
+  if [ -f "$box/$id.out" ]; then cat "$box/$id.out"; rm -f "$box/$id.out"; exit 0; fi
+  sleep 0.25
+done
+echo "no answer from the broker (is it running?)" >&2; exit 1
