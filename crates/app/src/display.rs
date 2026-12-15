@@ -113,6 +113,20 @@ fn attach(
                     if let Some(w) = win.upgrade() {
                         mks::release_keys_on_focus_loss(&picture, &w);
                     }
+                    // libmks' picture is focusable but never takes the focus itself: with other focusable
+                    // widgets in the window (header buttons) the keys went to those. Take it now and on clicks.
+                    let click = gtk::GestureClick::new();
+                    click.set_propagation_phase(gtk::PropagationPhase::Capture);
+                    click.connect_pressed(|g, _, _, _| {
+                        if let Some(w) = g.widget() {
+                            w.grab_focus();
+                        }
+                    });
+                    picture.add_controller(click);
+                    let p = picture.clone();
+                    glib::idle_add_local_once(move || {
+                        p.grab_focus();
+                    });
                 }
                 let display: gtk::Widget = with_keepalive(&display).upcast();
                 let disp = glib::SendWeakRef::from(display.downgrade());
@@ -190,6 +204,9 @@ pub fn open(paths: &Paths, vm: &VmConfig) {
     header.pack_end(&menu_btn);
     header.pack_end(&fullscreen);
     header.pack_end(&kb);
+    for b in [kb.upcast_ref::<gtk::Widget>(), fullscreen.upcast_ref(), menu_btn.upcast_ref()] {
+        b.set_focus_on_click(false); // keep the keyboard focus on the guest display
+    }
     let view = adw::ToolbarView::new();
     view.add_top_bar(&header);
     win.set_content(Some(&view));
