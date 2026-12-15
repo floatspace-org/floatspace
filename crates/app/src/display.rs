@@ -1,12 +1,12 @@
 use crate::mks;
 use adw::prelude::*;
+use floatspace_core::{paths::Paths, vm::VmConfig};
 use gtk::{gdk, gio, glib};
 use std::{
     cell::{Cell, RefCell},
     path::PathBuf,
     rc::Rc,
 };
-use floatspace_core::{paths::Paths, vm::VmConfig};
 
 fn toplevel(win: &glib::WeakRef<adw::ApplicationWindow>) -> Option<gdk::Toplevel> {
     win.upgrade()
@@ -91,7 +91,12 @@ fn with_keepalive(display: &gtk::Widget) -> gtk::Overlay {
     overlay
 }
 
-fn attach(view: &adw::ToolbarView, sock: PathBuf, auto_resize: bool) {
+fn attach(
+    view: &adw::ToolbarView,
+    win: glib::WeakRef<adw::ApplicationWindow>,
+    sock: PathBuf,
+    auto_resize: bool,
+) {
     let spinner: gtk::Widget = adw::Spinner::new().upcast();
     view.set_content(Some(&spinner));
     let view = view.clone();
@@ -105,6 +110,9 @@ fn attach(view: &adw::ToolbarView, sock: PathBuf, auto_resize: bool) {
                 let weak = glib::SendWeakRef::from(view.downgrade());
                 if let Some(picture) = picture(&display) {
                     mks::forward_motion_history(&picture);
+                    if let Some(w) = win.upgrade() {
+                        mks::release_keys_on_focus_loss(&picture, &w);
+                    }
                 }
                 let display: gtk::Widget = with_keepalive(&display).upcast();
                 let disp = glib::SendWeakRef::from(display.downgrade());
@@ -141,7 +149,7 @@ pub fn open(paths: &Paths, vm: &VmConfig) {
                 .and_downcast::<adw::ToolbarView>()
                 .filter(|v| v.content().is_some_and(|c| c.is::<adw::StatusPage>()))
             {
-                attach(&view, sock, auto_resize);
+                attach(&view, win.downgrade(), sock, auto_resize);
             }
         }
         return;
@@ -214,7 +222,13 @@ pub fn open(paths: &Paths, vm: &VmConfig) {
         VmConfig::load(&paths.vm_dir(vm.uuid)).unwrap_or_else(|_| vm.clone()),
     ));
     let auto_resize = vm.borrow().auto_resize;
-    let (paths, v2, s2, vm2) = (paths.clone(), view.clone(), sock.clone(), vm.clone());
+    let (paths, v2, w2, s2, vm2) = (
+        paths.clone(),
+        view.clone(),
+        win.downgrade(),
+        sock.clone(),
+        vm.clone(),
+    );
     win.add_action_entries([
         gio::ActionEntry::builder("fullscreen")
             .activate(|w: &adw::ApplicationWindow, _, _| w.set_fullscreened(!w.is_fullscreen()))
@@ -228,13 +242,13 @@ pub fn open(paths: &Paths, vm: &VmConfig) {
                 if let Err(e) = vm.save(&paths) {
                     eprintln!("save vm config: {e:#}");
                 }
-                attach(&v2, s2.clone(), vm.auto_resize);
+                attach(&v2, w2.clone(), s2.clone(), vm.auto_resize);
             })
             .build(),
     ]);
     app.set_accels_for_action("win.fullscreen", &["F11"]);
     let v = view.clone();
     win.connect_fullscreened_notify(move |w| v.set_reveal_top_bars(!w.is_fullscreen()));
-    attach(&view, sock, auto_resize);
+    attach(&view, win.downgrade(), sock, auto_resize);
     win.present();
 }
